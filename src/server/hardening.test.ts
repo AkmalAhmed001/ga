@@ -1,0 +1,484 @@
+import assert from 'node:assert/strict';
+import type http from 'node:http';
+import test from 'node:test';
+import {
+  detectAdvisoryViolations,
+  scrubAdvisoryText,
+} from '../intelligence/advisoryFilter';
+import { auditNeutralityAndBias } from '../intelligence/neutralityAuditor';
+import {
+  DistributionDisposition,
+  MarketContextSnapshot,
+  MonitoringChannel,
+} from '../intelligence/types';
+import { createGuardianAngelApp } from './app';
+import { isProfileReadAuthRequired } from './auth';
+import { GuardianAngelDatabase, isValidIanaTimeZone } from './db';
+import {
+  createInitialSourceRegistry,
+  fetchAllowlistedWithTimeout,
+  MAX_FETCH_BYTES,
+  readBodyWithCap,
+} from './multiSourceCollector';
+import {
+  DeliveryNotifier,
+  isPrivateOrReservedIp,
+  isSafePublicWebhookUrl,
+  resolveAndVerifyPublicWebhookUrl,
+  signWebhookPayload,
+} from './notifier';
+import { IntelligenceScheduler } from './scheduler';
+
+async function withTestServer(
+  env: Record<string, string | undefined>,
+  fn: (baseUrl: string, db: GuardianAngelDatabase, scheduler: IntelligenceScheduler) => Promise<void>
+): Promise<void> {
+  const db = new GuardianAngelDatabase(':memory:');
+  db.seedIfEmpty(createInitialSourceRegistry());
+  const notifier = new DeliveryNotifier(db);
+  const scheduler = new IntelligenceScheduler(db, notifier);
+  const app = createGuardianAngelApp({
+    db,
+    notifier,
+    scheduler,
+    env,
+    disableRateLimit: true,
+  });
+
+  const server: http.Server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    await fn(baseUrl, db, scheduler);
+  } finally {
+    scheduler.stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+}
+
+test('Advisory filter catches all 13 review advisory phrasings and has 0 false positives on 12 factual headlines', () => {
+  const mustCatch = [
+    'Buy Nvidia.',
+    'Investors should start buying gold.',
+    'We advise selling Brent futures.',
+    'Load up on Treasuries ahead of the auction.',
+    'Investors may want to buy gold before the Fed meeting.',
+    'It would be wise to sell Brent futures now.',
+    'Going long on crude looks compelling after the OPEC cut.',
+    'Long NVDA, short TLT.',
+    'We rate this a buy into earnings.',
+    'This is the moment to hedge oil exposure.',
+    'Now is the time for shorting equities.',
+    'Shorting equities here makes sense.',
+    'You might want to consider trimming semis.',
+  ];
+
+  for (const sample of mustCatch) {
+    assert.ok(
+      detectAdvisoryViolations(sample).length > 0,
+      `Stage 1 missed advisory phrasing: "${sample}"`
+    );
+    assert.equal(
+      auditNeutralityAndBias({ text: sample }).passed,
+      false,
+      `Stage 2 missed advisory phrasing: "${sample}"`
+    );
+    // Dropping whole sentences yields empty string — never garbled hybrid text
+    assert.equal(scrubAdvisoryText(sample), '');
+  }
+
+  const mustPreserve = [
+    'Buy now pay later firm Klarna files for a US listing.',
+    'Fund managers must allocate to bonds under the new pension rules.',
+    'Hedge funds trim tech positions as yields rise.',
+    'Central banks accumulate gold reserves amid dollar volatility.',
+    'Asset managers bought Treasuries following the payrolls miss.',
+    'Short-term Treasury yields rose 5 bps as short covering faded.',
+    'Exit polls indicated a narrow coalition majority.',
+    'Short sellers target regional banks after deposit outflows.',
+    'Long-dated gilt yields climbed to a 27-year high.',
+    'Traders are going long on crude after the OPEC cut, CFTC data showed.',
+    'It took time to sell the stake, the company said.',
+    'Long COVID continues to weigh on US labour supply.',
+  ];
+
+  for (const factual of mustPreserve) {
+    assert.equal(
+      detectAdvisoryViolations(factual).length,
+      0,
+      `False positive on factual headline: "${factual}"`
+    );
+    assert.equal(
+      scrubAdvisoryText(factual),
+      factual,
+      `Factual headline was altered: "${scrubAdvisoryText(factual)}"`
+    );
+    assert.equal(
+      auditNeutralityAndBias({ text: factual }).advisoryViolations.length,
+      0,
+      `Stage 2 false positive on factual headline: "${factual}"`
+    );
+  }
+
+  // Multi-sentence scrub drops ONLY the advisory sentence and leaves the factual sentence verbatim
+  const mixed = 'Brent crude rose 2.4% after OPEC held output steady. Investors may want to buy gold.';
+  assert.equal(
+    scrubAdvisoryText(mixed),
+    'Brent crude rose 2.4% after OPEC held output steady.'
+  );
+});
+
+test('Production auth gates ALL per-user read routes by default and requires Bearer token on every write', async () => {
+  const TOKEN = 'prod-strong-secret-token-2026';
+  const prodEnv = {
+    NODE_ENV: 'production',
+    ADMIN_SWEEP_TOKEN: TOKEN,
+    CORS_ALLOWED_ORIGINS: 'https://guardian.example.com',
+  };
+
+  assert.equal(isProfileReadAuthRequired(prodEnv), true);
+  assert.equal(isProfileReadAuthRequired({ ...prodEnv, REQUIRE_PROFILE_READ_AUTH: 'false' }), false);
+  assert.equal(isProfileReadAuthRequired({ NODE_ENV: 'development' }), false);
+
+  await withTestServer(prodEnv, async (baseUrl) => {
+    // Public health endpoint works and advertises auth flags + security headers
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(healthRes.headers.get('x-frame-options'), 'DENY');
+    const csp = healthRes.headers.get('content-security-policy') ?? '';
+    assert.ok(csp.includes("default-src 'self'"));
+    assert.ok(!csp.includes('upgrade-insecure-requests'));
+    const health = await healthRes.json();
+    assert.equal(health.auth.adminTokenConfigured, true);
+    assert.equal(health.auth.profileReadAuthRequired, true);
+
+    // Every private / per-user GET route returns 401 without Bearer token
+    const gatedGets = [
+      '/api/auth/verify',
+      '/api/profiles',
+      '/api/briefings/user_markets',
+      '/api/briefings/user_markets/history',
+      '/api/replay?userId=user_markets',
+      '/api/audit?userId=user_markets',
+      '/api/quality-reviews',
+    ];
+    for (const path of gatedGets) {
+      const unauth = await fetch(`${baseUrl}${path}`);
+      assert.equal(unauth.status, 401, `Expected 401 unauthenticated for GET ${path}`);
+
+      const authed = await fetch(`${baseUrl}${path}`, {
+        headers: { Authorization: `Bearer ${TOKEN}` },
+      });
+      assert.equal(authed.status, 200, `Expected 200 authenticated for GET ${path}`);
+    }
+
+    // Mutating routes return 401 without token
+    for (const [method, path, body] of [
+      ['PUT', '/api/profiles/user_markets', { dailyReportCap: 3 }],
+      ['POST', '/api/scheduler', { enabled: false }],
+      ['POST', '/api/intelligence/sweep', { priorities: [] }],
+      ['POST', '/api/quality-reviews', { accessionId: 'GA-1', outcomeLabel: 'true_positive' }],
+    ] as const) {
+      const res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 401, `Expected 401 unauthenticated for ${method} ${path}`);
+    }
+
+    // CORS preflight: reject unknown origin, allow configured origin
+    const badCors = await fetch(`${baseUrl}/api/pool`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example.net' },
+    });
+    assert.equal(badCors.status, 403);
+
+    const goodCors = await fetch(`${baseUrl}/api/pool`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://guardian.example.com' },
+    });
+    assert.equal(goodCors.status, 204);
+    assert.equal(goodCors.headers.get('access-control-allow-origin'), 'https://guardian.example.com');
+
+    // Timezone validation on PUT /api/profiles/:userId
+    assert.equal(isValidIanaTimeZone('America/New_York'), true);
+    assert.equal(isValidIanaTimeZone('Mars/Olympus_Mons'), false);
+
+    const badTz = await fetch(`${baseUrl}/api/profiles/user_markets`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TOKEN}`,
+      },
+      body: JSON.stringify({ timezone: 'Mars/Olympus_Mons' }),
+    });
+    assert.equal(badTz.status, 400);
+
+    const goodTz = await fetch(`${baseUrl}/api/profiles/user_markets`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TOKEN}`,
+      },
+      body: JSON.stringify({ timezone: 'America/New_York' }),
+    });
+    assert.equal(goodTz.status, 200);
+    const updatedProfile = await goodTz.json();
+    assert.equal(updatedProfile.profile.timezone, 'America/New_York');
+
+    // Sweep priorities validation rejects malformed payloads with 400
+    const badSweep = await fetch(`${baseUrl}/api/intelligence/sweep`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TOKEN}`,
+      },
+      body: JSON.stringify({ priorities: [{ domain: 'Invalid', focusTitle: '' }] }),
+    });
+    assert.equal(badSweep.status, 400);
+  });
+});
+
+test('scheduler.ensureMarketContext deduplicates concurrent requests and cools down on empty failure', async () => {
+  const db = new GuardianAngelDatabase(':memory:');
+  db.seedIfEmpty(createInitialSourceRegistry());
+  const notifier = new DeliveryNotifier(db);
+  const scheduler = new IntelligenceScheduler(db, notifier);
+
+  try {
+    let calls = 0;
+    const mockPoller = async (_reg: unknown, prev: MarketContextSnapshot): Promise<MarketContextSnapshot> => {
+      calls += 1;
+      await new Promise((r) => setTimeout(r, 40));
+      return {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+      };
+    };
+
+    const results = await Promise.all([
+      scheduler.ensureMarketContext(mockPoller as never),
+      scheduler.ensureMarketContext(mockPoller as never),
+      scheduler.ensureMarketContext(mockPoller as never),
+      scheduler.ensureMarketContext(mockPoller as never),
+      scheduler.ensureMarketContext(mockPoller as never),
+    ]);
+    assert.equal(calls, 1, '5 concurrent /api/market-context calls must coalesce into 1 outbound poll');
+    assert.ok(results[0].updatedAt);
+
+    // Failed poll cooldown test on a fresh scheduler
+    const scheduler2 = new IntelligenceScheduler(db, notifier);
+    let failCalls = 0;
+    const failingPoller = async () => {
+      failCalls += 1;
+      throw new Error('upstream timeout');
+    };
+    await scheduler2.ensureMarketContext(failingPoller as never);
+    await scheduler2.ensureMarketContext(failingPoller as never);
+    assert.equal(failCalls, 1, 'Failed poll must not hammer upstream on immediate retry');
+  } finally {
+    scheduler.stop();
+    db.close();
+  }
+});
+
+test('fetchAllowlistedWithTimeout blocks off-list redirects, redirect loops, and oversized bodies', async () => {
+  const allowlistedUrl = 'https://www.federalreserve.gov/feeds/press_all.xml';
+
+  // Off-allowlist redirect is blocked
+  const offListFetch = (async () =>
+    new Response(null, {
+      status: 302,
+      headers: { location: 'https://evil.example.com/ssrf' },
+    })) as unknown as typeof fetch;
+
+  await assert.rejects(
+    () => fetchAllowlistedWithTimeout(allowlistedUrl, 'application/xml', 'GA-Test', offListFetch),
+    /Blocked redirect/
+  );
+
+  // IMDS http:// redirect is blocked
+  const imdsFetch = (async () =>
+    new Response(null, {
+      status: 302,
+      headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+    })) as unknown as typeof fetch;
+
+  await assert.rejects(
+    () => fetchAllowlistedWithTimeout(allowlistedUrl, 'application/xml', 'GA-Test', imdsFetch),
+    /Blocked redirect/
+  );
+
+  // Allowlisted redirect hop succeeds
+  let hopCount = 0;
+  const okRedirectFetch = (async (u: string) => {
+    hopCount += 1;
+    if (hopCount === 1) {
+      return new Response(null, {
+        status: 301,
+        headers: { location: 'https://www.federalreserve.gov/feeds/press_monetary.xml' },
+      });
+    }
+    assert.equal(u, 'https://www.federalreserve.gov/feeds/press_monetary.xml');
+    return new Response('<rss/>', { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const okRes = await fetchAllowlistedWithTimeout(
+    allowlistedUrl,
+    'application/xml',
+    'GA-Test',
+    okRedirectFetch
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.text, '<rss/>');
+
+  // Oversized body rejected via stream cap (no content-length header)
+  const bigChunk = new Uint8Array(MAX_FETCH_BYTES + 1024);
+  const bigResponse = new Response(bigChunk, { status: 200 });
+  await assert.rejects(() => readBodyWithCap(bigResponse), /exceeds .* byte cap/);
+});
+
+test('Webhook SSRF blocks IPv6 ULA/loopback/IPv4-mapped, CGNAT & DNS rebinding; DeliveryNotifier retries, signs HMAC & persists receipts to SQLite', async () => {
+  // Blocked private/reserved IPs & URLs
+  for (const badIp of [
+    '127.0.0.1',
+    '10.0.0.5',
+    '100.64.0.1',
+    '100.127.255.254',
+    '169.254.169.254',
+    '172.16.0.1',
+    '192.168.1.1',
+    '0.0.0.0',
+    '::1',
+    '::',
+    'fd00::1',
+    'fc00::abcd',
+    'fe80::1',
+    '::ffff:127.0.0.1',
+    '::ffff:7f00:1',
+    '::ffff:100.64.0.1',
+  ]) {
+    assert.equal(isPrivateOrReservedIp(badIp), true, `Expected IP to be blocked: ${badIp}`);
+  }
+  assert.equal(isPrivateOrReservedIp('93.184.216.34'), false);
+  assert.equal(isPrivateOrReservedIp('2606:2800:220:1:248:1893:25c8:1946'), false);
+
+  for (const badUrl of [
+    'http://hooks.example.com/alert',
+    'https://localhost/alert',
+    'https://[fd00::1]/alert',
+    'https://[::ffff:127.0.0.1]/alert',
+    'https://100.64.0.5/alert',
+    'https://169.254.169.254/latest/meta-data/',
+  ]) {
+    assert.equal(isSafePublicWebhookUrl(badUrl), null, `Expected URL to be rejected: ${badUrl}`);
+  }
+
+  // DNS rebinding guard: hostname resolving to CGNAT or IPv6 ULA is rejected
+  const blockedDns = await resolveAndVerifyPublicWebhookUrl('https://hooks.example.com/a', async () => [
+    { address: '100.64.10.2', family: 4 },
+  ]);
+  assert.equal(blockedDns, null);
+
+  const blockedDnsV6 = await resolveAndVerifyPublicWebhookUrl('https://hooks.example.com/a', async () => [
+    { address: 'fd00::42', family: 6 },
+  ]);
+  assert.equal(blockedDnsV6, null);
+
+  const allowedDns = await resolveAndVerifyPublicWebhookUrl('https://hooks.example.com/a', async () => [
+    { address: '93.184.216.34', family: 4 },
+  ]);
+  assert.equal(allowedDns, 'https://hooks.example.com/a');
+
+  // Durable SQLite receipts + retry on 503 + HMAC signature
+  const db = new GuardianAngelDatabase(':memory:');
+  db.seedIfEmpty(createInitialSourceRegistry());
+  const prevUrl = process.env.PROMPT_INTERRUPT_WEBHOOK_URL;
+  const prevSecret = process.env.WEBHOOK_SIGNING_SECRET;
+
+  try {
+    process.env.PROMPT_INTERRUPT_WEBHOOK_URL = 'https://hooks.example.com/ga';
+    process.env.WEBHOOK_SIGNING_SECRET = 'whsec_test_signing_key_123';
+
+    let attempts = 0;
+    let receivedSig = '';
+    let receivedBody = '';
+    const mockFetch = (async (_url: string, init?: RequestInit) => {
+      attempts += 1;
+      receivedBody = String(init?.body ?? '');
+      receivedSig = (init?.headers as Record<string, string>)?.['X-Guardian-Angel-Signature'] ?? '';
+      if (attempts === 1) {
+        return new Response('temporary overload', { status: 503 });
+      }
+      return new Response('ok', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const notifier = new DeliveryNotifier(db, {
+      fetchImpl: mockFetch,
+      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      retryDelaysMs: [10, 20],
+    });
+
+    const profile = db.getUserProfile('user_markets')!;
+    const events = db.getAllCanonicalEvents(5);
+    const receipts = await notifier.routeDispatches(profile, [
+      {
+        briefing: {
+          id: 'briefing-test',
+          event: events[0],
+          channel: MonitoringChannel.PERSONAL,
+          disposition: DistributionDisposition.DISPATCHED,
+          deliveryLane: 'prompt_interrupt',
+          track: 'direct_stake',
+          matchedPrioritySlot: 1,
+          matchedPriorityTitle: profile.priorities[0].focusTitle,
+          personalRelevanceScore: 92,
+          personalizedRelevanceText: 'Direct stake match.',
+          consolidatedEvents: [],
+          dispatchedAt: new Date().toISOString(),
+        },
+        record: {
+          dispatchId: 'disp-test-1',
+          userId: profile.id,
+          accessionId: events[0].accessionCode,
+          clusterId: events[0].clusterId,
+          deliveryLane: 'prompt_interrupt',
+          track: 'direct_stake',
+          lastNotifiedSeverity: 95,
+          alertCount: 1,
+          deliveredAt: new Date().toISOString(),
+        },
+        isEscalation: false,
+      },
+    ]);
+
+    assert.equal(attempts, 2, 'Webhook must retry transient 503 and succeed on attempt 2');
+    assert.equal(receipts.length, 1);
+    assert.equal(receipts[0].status, 'delivered');
+    assert.equal(
+      receivedSig,
+      signWebhookPayload(receivedBody, 'whsec_test_signing_key_123'),
+      'HMAC-SHA256 webhook signature must match payload'
+    );
+
+    // Durable across DeliveryNotifier restart (fresh instance reading from same SQLite DB)
+    const freshNotifier = new DeliveryNotifier(db);
+    const persisted = freshNotifier.getRecentReceipts(profile.id, 10);
+    assert.equal(persisted.length, 1);
+    assert.equal(persisted[0].receiptId, receipts[0].receiptId);
+    assert.equal(persisted[0].status, 'delivered');
+  } finally {
+    if (prevUrl === undefined) delete process.env.PROMPT_INTERRUPT_WEBHOOK_URL;
+    else process.env.PROMPT_INTERRUPT_WEBHOOK_URL = prevUrl;
+    if (prevSecret === undefined) delete process.env.WEBHOOK_SIGNING_SECRET;
+    else process.env.WEBHOOK_SIGNING_SECRET = prevSecret;
+    db.close();
+  }
+});

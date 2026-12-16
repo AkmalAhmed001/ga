@@ -1,0 +1,25 @@
+services:
+  guardian-angel:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: guardian-angel
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DB_PATH: /var/data/guardian-angel/bible.db
+      LOG_PATH: /var/log/guardian-angel/sweeps.jsonl
+    volumes:
+      # Mount persistent AWS EBS directories outside the Git repo so daily code pushes never touch data
+      - /var/data/guardian-angel:/var/data/guardian-angel
+      - /var/log/guardian-angel:/var/log/guardian-angel
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

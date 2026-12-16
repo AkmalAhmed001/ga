@@ -1,0 +1,257 @@
+import { CentralPoolEvent, IntelligenceDomain, OpportunityAlert, PersonaSector, RippleAlert } from './types';
+import { PERSONA_SECTORS } from '../config/personas';
+import { matchesWholeKeyword } from './textMatch';
+export type { OpportunityAlert, RippleAlert };
+
+export interface RippleEdge {
+  from: string;
+  to: string;
+  mechanism: string;
+  typicalLagHours: number;
+  strength: number;
+  conditions?: string[];
+}
+
+export const TRANSMISSION_GRAPH: RippleEdge[] = [
+  { from: 'rates', to: 'fx', mechanism: 'Interest rate differential drives FX spot, carry trades & forward points (instant electronic repricing)', typicalLagHours: 0, strength: 0.9, conditions: ['fed', 'ecb', 'boj', 'boe', 'pboc', 'sbp', 'central bank', 'yield', 'rate'] },
+  { from: 'rates', to: 'equities', mechanism: 'Discount rate repricing → equity duration multiples (minutes in index futures; earnings pass-through over quarters)', typicalLagHours: 0.25, strength: 0.82, conditions: ['rate', 'yield', 'fed', 'ecb', 'boj', 'inflation', 'cpi', 'pce', 'fomc'] },
+  { from: 'rates', to: 'credit', mechanism: 'Risk-free anchor → IG/HY spread compression or widening', typicalLagHours: 1, strength: 0.72, conditions: ['spread', 'credit', 'default', 'yield', 'bond', 'turmoil', 'hike', 'cut', 'tightening', 'easing', 'stress', 'liquidity'] },
+  { from: 'rates', to: 'commodities', mechanism: 'Real-yield cost of carry (Gold) & USD denominator', typicalLagHours: 0.5, strength: 0.65, conditions: ['gold', 'crude', 'oil', 'brent', 'wti', 'copper', 'commodity', 'commodities', 'real yield', 'inflation', 'energy'] },
+  { from: 'rates', to: 'geopolitics', mechanism: 'Fiscal debt-service space → sovereign policy constraints (slow real-economy lag)', typicalLagHours: 168, strength: 0.4, conditions: ['imf', 'sovereign default', 'debt crisis', 'sanction', 'bailout', 'fiscal crisis'] },
+
+  { from: 'fx', to: 'equities', mechanism: 'Carry-trade funding flows & multinational revenue translation', typicalLagHours: 1, strength: 0.72, conditions: ['yen', 'jpy', 'boj', 'euro', 'eur', 'dollar', 'dxy', 'yuan', 'cny', 'pkr', 'fx', 'currency'] },
+  { from: 'fx', to: 'commodities', mechanism: 'USD denominator impact on dollar-priced commodities (instant spot repricing)', typicalLagHours: 0, strength: 0.8, conditions: ['dollar', 'dxy', 'fx', 'currency', 'crude', 'oil', 'brent', 'wti', 'gold', 'copper', 'commodity', 'commodities', 'energy', 'lng'] },
+  { from: 'fx', to: 'credit', mechanism: 'EM FX depreciation → sovereign USD debt-service capacity', typicalLagHours: 6, strength: 0.78, conditions: ['em', 'emerging', 'imf', 'pakistan', 'pkr', 'sovereign', 'dollar', 'reserve'] },
+  { from: 'fx', to: 'shipping', mechanism: 'USD bunker fuel & charter freight cost conversion', typicalLagHours: 12, strength: 0.5, conditions: ['shipping', 'freight', 'tanker', 'bunker', 'maritime', 'port', 'container', 'cargo'] },
+
+  { from: 'commodities', to: 'equities', mechanism: 'Input-cost & revenue repricing for producers, semis, and industrials', typicalLagHours: 1, strength: 0.72, conditions: ['crude', 'oil', 'brent', 'wti', 'gold', 'copper', 'gas', 'lng', 'diesel', 'energy', 'metal'] },
+  { from: 'commodities', to: 'rates', mechanism: 'Headline inflation breakevens → central bank reaction function', typicalLagHours: 2, strength: 0.62 },
+  { from: 'commodities', to: 'fx', mechanism: 'Energy/metals terms of trade → external balance & currency', typicalLagHours: 4, strength: 0.58, conditions: ['crude', 'oil', 'brent', 'lng', 'copper', 'gold', 'opec', 'import', 'export'] },
+  { from: 'commodities', to: 'shipping', mechanism: 'Physical cargo volume, rerouting & tanker charter rates', typicalLagHours: 6, strength: 0.7 },
+  { from: 'commodities', to: 'geopolitics', mechanism: 'Resource security → strategic sovereign policy (slow real-economy lag)', typicalLagHours: 336, strength: 0.4 },
+
+  { from: 'geopolitics', to: 'commodities', mechanism: 'Supply disruption risk premium in crude, LNG & gold (instant futures repricing)', typicalLagHours: 0, strength: 0.9, conditions: ['hormuz', 'red sea', 'iran', 'opec', 'sanction', 'tanker', 'conflict', 'strike', 'ukraine', 'russia', 'gulf', 'war'] },
+  { from: 'geopolitics', to: 'shipping', mechanism: 'Chokepoint rerouting & marine war-risk insurance repricing', typicalLagHours: 2, strength: 0.9, conditions: ['hormuz', 'bab el-mandeb', 'red sea', 'suez', 'tanker', 'shipping', 'maritime', 'navy', 'escort', 'blockade', 'seizure'] },
+  { from: 'geopolitics', to: 'equities', mechanism: 'Sanctions, export controls & defense demand (instant headline repricing)', typicalLagHours: 0.5, strength: 0.75, conditions: ['sanction', 'export control', 'entity list', 'tariff', 'taiwan', 'chip', 'semiconductor', 'defense', 'ban', 'china'] },
+  { from: 'geopolitics', to: 'fx', mechanism: 'Safe-haven bid (USD, JPY, CHF) & capital flight flows', typicalLagHours: 0.5, strength: 0.8, conditions: ['conflict', 'escalation', 'sanction', 'war', 'strike', 'shutdown', 'threat', 'nuclear', 'missile'] },
+  { from: 'geopolitics', to: 'rates', mechanism: 'Flight-to-quality sovereign bid vs fiscal defense spending impulse', typicalLagHours: 1, strength: 0.6 },
+  { from: 'geopolitics', to: 'trade', mechanism: 'Tariffs, export restrictions & supply-chain reconfiguration', typicalLagHours: 2, strength: 0.8 },
+
+  { from: 'trade', to: 'equities', mechanism: 'Tariff margin impact & export-control revenue repricing (immediate equity reaction)', typicalLagHours: 0.5, strength: 0.78 },
+  { from: 'trade', to: 'shipping', mechanism: 'Front-loading shipments, route shifts & port throughput changes', typicalLagHours: 24, strength: 0.6 },
+  { from: 'trade', to: 'geopolitics', mechanism: 'Bilateral retaliation & diplomatic friction cycles', typicalLagHours: 72, strength: 0.5 },
+
+  { from: 'shipping', to: 'commodities', mechanism: 'Freight & war-risk insurance → landed commodity cost (physical lag)', typicalLagHours: 24, strength: 0.55 },
+  { from: 'shipping', to: 'equities', mechanism: 'Inventory lead-times & working capital margin pressure', typicalLagHours: 48, strength: 0.45 },
+
+  { from: 'regulatory', to: 'equities', mechanism: 'Capital rules, antitrust remedies & licensing → ROE/multiple repricing', typicalLagHours: 1, strength: 0.65, conditions: ['bank', 'basel', 'doj', 'ftc', 'antitrust', 'sec', 'crypto', 'fdic', 'regulator', 'fine'] },
+  { from: 'regulatory', to: 'credit', mechanism: 'Risk-weight changes → corporate/bank issuance economics', typicalLagHours: 24, strength: 0.68 },
+  { from: 'regulatory', to: 'crypto', mechanism: 'Custody, stablecoin & spot ETF perimeter definition', typicalLagHours: 0.5, strength: 0.82 },
+
+  { from: 'crypto', to: 'equities', mechanism: 'High-beta retail & liquidity sentiment proxy', typicalLagHours: 1, strength: 0.55, conditions: ['etf', 'outflow', 'inflow', 'liquidation', 'coinbase', 'binance', 'exchange', 'selloff', 'depeg', 'bankruptcy', 'insolvency', 'custody', 'sec', 'hack', 'exploit'] },
+  { from: 'crypto', to: 'fx', mechanism: 'Stablecoin reserve flows → short-end Treasury / USD demand', typicalLagHours: 24, strength: 0.3, conditions: ['stablecoin', 'usdt', 'usdc', 'tether', 'circle', 'depeg', 'treasury reserve', 'reserve'] },
+
+  { from: 'equities', to: 'credit', mechanism: 'Equity drawdown & volatility surge → corporate credit spread widening', typicalLagHours: 2, strength: 0.65, conditions: ['credit', 'spread', 'default', 'drawdown', 'volatility', 'vix', 'selloff', 'liquidation', 'margin', 'bank', 'banking', 'downgrade', 'recession', 'liquidity', 'funding', 'turmoil', 'stress', 'crash', 'crisis', 'collapse', 'bankruptcy'] },
+  { from: 'equities', to: 'fx', mechanism: 'Cross-border equity flows & risk-off rebalancing → safe-haven FX demand', typicalLagHours: 1, strength: 0.58, conditions: ['equity', 'equities', 'stock', 'stocks', 'nasdaq', 's&p', 'selloff', 'rally', 'drawdown', 'volatility', 'vix', 'risk-off', 'crash', 'rebalancing', 'earnings'] },
+  { from: 'equities', to: 'rates', mechanism: 'Sharp equity repricing → flight-to-quality sovereign yield bid', typicalLagHours: 1, strength: 0.55, conditions: ['equity', 'equities', 'stock', 'stocks', 'nasdaq', 's&p', 'selloff', 'drawdown', 'volatility', 'vix', 'risk-off', 'crash'] },
+
+  { from: 'credit', to: 'equities', mechanism: 'Credit spread widening → corporate funding cost & bank loss provisions', typicalLagHours: 2, strength: 0.58 },
+  { from: 'credit', to: 'rates', mechanism: 'Credit stress → flight-to-quality & central bank liquidity expectations', typicalLagHours: 1, strength: 0.65 },
+];
+
+export function inferDomainFromEvent(event: CentralPoolEvent): string {
+  const canonical = (event.canonicalDomain ?? '').toLowerCase();
+  const canonicalMap: Record<string, string> = {
+    equities: 'equities',
+    macro_rates: 'rates',
+    rates: 'rates',
+    fx: 'fx',
+    crypto: 'crypto',
+    commodities: 'commodities',
+    energy: 'commodities',
+    credit: 'credit',
+    geopolitics: 'geopolitics',
+    trade: 'trade',
+    shipping: 'shipping',
+    regulatory: 'regulatory',
+  };
+  if (canonical && canonicalMap[canonical]) {
+    return canonicalMap[canonical];
+  }
+
+  const domainMap: Record<string, string> = {
+    [IntelligenceDomain.FINANCIAL_MARKETS]: 'equities',
+    [IntelligenceDomain.GLOBAL_ECONOMICS]: 'rates',
+    [IntelligenceDomain.GEOPOLITICS]: 'geopolitics',
+    'Financial Markets': 'equities',
+    'Global Economics': 'rates',
+    'Geopolitics': 'geopolitics',
+    'FINANCIAL_MARKETS': 'equities',
+    'GLOBAL_ECONOMICS': 'rates',
+    'GEOPOLITICS': 'geopolitics',
+  };
+  const mapped = domainMap[event.domain];
+  if (mapped === 'equities') {
+    const headline = `${event.headline} ${(event.keywords ?? []).join(' ')}`;
+    if (matchesWholeKeyword(headline, 'bitcoin') || matchesWholeKeyword(headline, 'crypto') || matchesWholeKeyword(headline, 'ethereum')) {
+      return 'crypto';
+    }
+  }
+  return mapped ?? 'geopolitics';
+}
+
+export function analyzeRipples(
+  event: CentralPoolEvent,
+  userSectors: PersonaSector[],
+  maxDepth: 1 | 2 | 3 | 4 | 5 = 3
+): RippleAlert[] {
+  const eventDomain = inferDomainFromEvent(event);
+  const alerts: RippleAlert[] = [];
+  const visited = new Set<string>();
+  const eventText = `${event.headline} ${event.sections?.event ?? ''} ${event.keywords.join(' ')}`;
+
+  const queue: Array<{ domain: string; path: string[]; mechanisms: string[]; lag: number; confidence: number }> = [
+    { domain: eventDomain, path: [eventDomain], mechanisms: [], lag: 0, confidence: 1.0 }
+  ];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const currentDepth = current.path.length - 1;
+
+    if (currentDepth >= maxDepth) continue;
+    if (visited.has(current.domain)) continue;
+    visited.add(current.domain);
+
+    const edges = TRANSMISSION_GRAPH.filter(e => e.from === current.domain);
+
+    for (const edge of edges) {
+      if (edge.conditions && edge.conditions.length > 0) {
+        const conditionMet = edge.conditions.some((c) =>
+          matchesWholeKeyword(eventText, c, { allowSimplePlural: true })
+        );
+        if (!conditionMet) continue;
+      }
+
+      const nextConfidence = current.confidence * edge.strength;
+      if (nextConfidence < 0.15) continue;
+
+      const nextPath = [...current.path, edge.to];
+      const nextMechanisms = [...current.mechanisms, edge.mechanism];
+      const nextLag = current.lag + edge.typicalLagHours;
+      const nextDepth = currentDepth + 1;
+
+      const matchedSector = userSectors.find(s => s.domain === edge.to || s.rippleDomains.includes(edge.to));
+
+      if (matchedSector && nextDepth >= 2) {
+        const alertType = classifyAlertType(event, edge, matchedSector);
+
+        alerts.push({
+          degree: nextDepth,
+          path: nextPath,
+          mechanism: nextMechanisms.join(' → '),
+          targetSector: matchedSector.id,
+          estimatedLagHours: nextLag,
+          confidence: nextConfidence,
+          alertType,
+        });
+      }
+
+      queue.push({
+        domain: edge.to,
+        path: nextPath,
+        mechanisms: nextMechanisms,
+        lag: nextLag,
+        confidence: nextConfidence,
+      });
+    }
+  }
+
+  const bySector = new Map<string, RippleAlert>();
+  for (const alert of alerts) {
+    const key = alert.targetSector;
+    const existing = bySector.get(key);
+    if (!existing || alert.confidence > existing.confidence) {
+      bySector.set(key, alert);
+    }
+  }
+
+  return Array.from(bySector.values()).sort((a, b) => b.confidence - a.confidence);
+}
+
+function classifyAlertType(event: CentralPoolEvent, _edge: RippleEdge, _sector: PersonaSector): 'risk' | 'opportunity' {
+  const eventText = `${event.headline} ${event.sections?.event ?? ''}`;
+
+  if (event.eventClass === 'disaster' || event.eventClass === 'warning') return 'risk';
+  if (event.eventClass === 'opportunity') return 'opportunity';
+
+  const riskKeywords = ['cost increase', 'disruption', 'sanction', 'tariff', 'restriction', 'shortage', 'crisis', 'default', 'bankruptcy', 'outage', 'closure', 'escalat*', 'tighten*', 'reduc*', 'cut'];
+  const oppKeywords = ['cost decrease', 'surplus', 'capacity addition', 'easing', 'exemption', 'waiver', 'approval', 'expansion', 'investment', 'increas*', 'boost', 'support', 'stimulus'];
+
+  const hasRisk = riskKeywords.some((k) => matchesWholeKeyword(eventText, k, { allowSimplePlural: true }));
+  const hasOpp = oppKeywords.some((k) => matchesWholeKeyword(eventText, k, { allowSimplePlural: true }));
+
+  if (hasRisk && !hasOpp) return 'risk';
+  if (hasOpp && !hasRisk) return 'opportunity';
+
+  return 'risk';
+}
+
+const OPPORTUNITY_PATTERNS = [
+  { type: 'cost_reduction', keywords: ['cost decrease', 'price fall', 'surplus', 'glut', 'oversupply', 'capacity addition', 'new supply', 'breakthrough', 'efficiency gain', 'cost saving', 'price drop', 'decline', 'fall'], horizon: 'near' as const },
+  { type: 'regulatory_easing', keywords: ['exemption', 'waiver', 'easing', 'relax*', 'loosen*', 'deregulat*', 'simplify', 'streamline', 'fast track', 'approval', 'license granted', 'permit', 'clearance'], horizon: 'medium' as const },
+  { type: 'market_access', keywords: ['trade agreement', 'fta', 'market access', 'tariff reduction', 'quota increase', 'barrier remov*', 'opening', 'liberaliz*', 'access granted'], horizon: 'medium' as const },
+  { type: 'technological', keywords: ['breakthrough', 'innovation', 'new technology', 'patent', 'commercializ*', 'scale up', 'pilot success', 'demo', 'prototype', 'efficiency', 'productivity'], horizon: 'long' as const },
+  { type: 'policy_support', keywords: ['subsidy', 'incentive', 'tax credit', 'grant', 'funding', 'support package', 'stimulus', 'industrial policy', 'package'], horizon: 'near' as const },
+  { type: 'demand_growth', keywords: ['demand growth', 'demand increase', 'consumption rise', 'order surge', 'backlog', 'strong demand', 'robust demand'], horizon: 'near' as const },
+];
+
+export function detectOpportunities(
+  event: CentralPoolEvent,
+  userSectors: PersonaSector[]
+): OpportunityAlert[] {
+  const opportunities: OpportunityAlert[] = [];
+  const eventText = `${event.headline} ${event.sections?.event ?? ''}`;
+
+  for (const sector of userSectors) {
+    for (const pattern of OPPORTUNITY_PATTERNS) {
+      const matches = pattern.keywords.filter((k) =>
+        matchesWholeKeyword(eventText, k, { allowSimplePlural: true })
+      );
+      if (matches.length === 0) continue;
+
+      const sectorRelevant =
+        sector.keywords.some((kw: string) => matchesWholeKeyword(eventText, kw, { allowSimplePlural: true })) ||
+        sector.rippleDomains.some((d: string) => matchesWholeKeyword(eventText, d, { allowSimplePlural: true }));
+
+      if (!sectorRelevant) continue;
+
+      const confidence = Math.min(0.9, 0.3 + matches.length * 0.15 + (sectorRelevant ? 0.2 : 0));
+
+      opportunities.push({
+        sector: sector.id,
+        opportunityType: pattern.type,
+        description: `${pattern.type.replace('_', ' ')} detected for ${sector.label}: "${matches.slice(0, 3).join(', ')}" in "${event.headline}"`,
+        confidence,
+        timeHorizon: pattern.horizon,
+      });
+    }
+  }
+
+  return opportunities.sort((a, b) => b.confidence - a.confidence);
+}
+
+export function formatRippleAlert(alert: RippleAlert): string {
+  const lagStr = alert.estimatedLagHours < 24
+    ? `${alert.estimatedLagHours}h`
+    : alert.estimatedLagHours < 168
+      ? `${Math.round(alert.estimatedLagHours / 24)}d`
+      : `${Math.round(alert.estimatedLagHours / 168)}w`;
+
+  const targetLabel = PERSONA_SECTORS[alert.targetSector]?.label ?? alert.targetSector;
+  return `Degree ${alert.degree} | ${alert.path.join(' → ')} | ${targetLabel} | Lag: ${lagStr} | Confidence: ${Math.round(alert.confidence * 100)}% | ${alert.alertType.toUpperCase()} | ${alert.mechanism}`;
+}
+
+export function formatOpportunityAlert(alert: OpportunityAlert): string {
+  const sectorLabel = PERSONA_SECTORS[alert.sector]?.label ?? alert.sector;
+  return `${alert.opportunityType.replace('_', ' ').toUpperCase()} | ${sectorLabel} | ${alert.timeHorizon} | Confidence: ${Math.round(alert.confidence * 100)}% | ${alert.description}`;
+}

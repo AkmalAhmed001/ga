@@ -1,0 +1,6 @@
+{
+  "name": "Guardian Angel",
+  "description": "Personal Financial & Geopolitical Intelligence System — autonomous monitoring, verification, and concise, objective intelligence briefings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,22 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Runtime SQLite WAL & telemetry logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.jsonl
+*.log
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
