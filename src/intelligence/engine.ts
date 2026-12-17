@@ -2222,6 +2222,15 @@ function deduplicateCanonicalKeywords(keywords: string[]): string[] {
  * Evaluates a shared Central Intelligence Pool event against a user's three priorities
  * without mutating or coupling the shared intelligence pool to personal user data.
  */
+/**
+ * Terms that select events for a stake: its keywords plus any tickers/assets the user listed in exposureSpec.
+ * Tickers need 3+ characters so short symbols (e.g. GE, MU) cannot match ordinary words.
+ */
+export function getStakeMatchTerms(priority: UserPriority): string[] {
+  const tickers = (priority.exposureSpec?.tickers ?? []).map((t) => t.trim()).filter((t) => t.length >= 3);
+  return [...priority.keywords, ...tickers];
+}
+
 export function scorePersonalRelevance(
   event: CentralPoolEvent,
   priorities: UserPriority[]
@@ -2275,7 +2284,7 @@ export function scorePersonalRelevance(
 
       const explicitKeywords = Array.from(
         new Set(
-          priority.keywords
+          getStakeMatchTerms(priority)
             .map(normalizeToken)
             .filter((k) => k.length >= 2 && !STOPWORDS.has(k))
         )
@@ -3220,7 +3229,7 @@ export function assessAttentionWorthyDevelopment(params: {
       }
       const explicitKeywords = Array.from(
         new Set(
-          priority.keywords
+          getStakeMatchTerms(priority)
             .map(normalizeToken)
             .filter((k) => k.length >= 2 && !STOPWORDS.has(k))
         )
