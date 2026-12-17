@@ -1328,12 +1328,20 @@ export async function synthesizeMultiLensDossierForEvent(params: {
   basketConcentrations: UserBasketConcentration[];
   registry?: Map<string, SourceProviderStatus>;
   analyticalLensBlock?: string;
+  onUsage?: (usage: {
+    model: string;
+    promptTokens: number;
+    outputTokens: number;
+    accepted: boolean;
+    rejectionReason?: string | null;
+    latencyMs: number;
+  }) => void;
 }): Promise<{
   event: CentralPoolEvent;
   aiStatus: SchedulerRunSummary['aiStatus'];
   errorNote: string | null;
 }> {
-  const { event, clusterContext, marketRegime, basketConcentrations, registry, analyticalLensBlock } = params;
+  const { event, clusterContext, marketRegime, basketConcentrations, registry, analyticalLensBlock, onUsage } = params;
   const provider = registry?.get('gemini-ai');
   const checkedAt = new Date().toISOString();
   const started = Date.now();
@@ -1427,7 +1435,21 @@ export async function synthesizeMultiLensDossierForEvent(params: {
 
       const parsed = JSON.parse(rawJson) as MultiLensDossier;
       const rawDossierCheck = validateMultiLensDossierCompliance(parsed);
+      const usageMetadata = (response as unknown as {
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      }).usageMetadata;
+      const promptTokens = usageMetadata?.promptTokenCount ?? 0;
+      const outputTokens = usageMetadata?.candidatesTokenCount ?? 0;
+
       if (rawDossierCheck.advisoryViolations.length > 0) {
+        onUsage?.({
+          model: modelName,
+          promptTokens,
+          outputTokens,
+          accepted: false,
+          rejectionReason: `advisory:${rawDossierCheck.advisoryViolations.join(',')}`,
+          latencyMs: Date.now() - started,
+        });
         lastRejection = ` Previous draft was rejected for: ${rawDossierCheck.advisoryViolations.join(', ')}.`;
         continue;
       }
@@ -1436,6 +1458,14 @@ export async function synthesizeMultiLensDossierForEvent(params: {
       const sanitizedSections = sanitizeAdvisoryLanguage(mappedSections);
       const reportCheck = validateReportCompliance(sanitizedSections);
       if (!rawDossierCheck.valid || !reportCheck.valid) {
+        onUsage?.({
+          model: modelName,
+          promptTokens,
+          outputTokens,
+          accepted: false,
+          rejectionReason: 'post_generation_compliance_failed',
+          latencyMs: Date.now() - started,
+        });
         return buildFallbackEvent(
           'active',
           'Multi-lens synthesis failed post-generation compliance check; retained Direct Verified Wire record.'
@@ -1443,6 +1473,14 @@ export async function synthesizeMultiLensDossierForEvent(params: {
       }
 
       const latencyMs = Date.now() - started;
+      onUsage?.({
+        model: modelName,
+        promptTokens,
+        outputTokens,
+        accepted: true,
+        rejectionReason: null,
+        latencyMs,
+      });
       console.log(
         `[GEMINI_API] stage=multi_lens_dossier model=${modelName} ok=true latencyMs=${latencyMs} accession=${event.accessionCode}`
       );
@@ -1479,6 +1517,14 @@ export async function synthesizeMultiLensDossierForEvent(params: {
       Date.now() - started,
       classified.overrideStatus
     );
+    onUsage?.({
+      model: modelName,
+      promptTokens: 0,
+      outputTokens: 0,
+      accepted: false,
+      rejectionReason: classified.providerError,
+      latencyMs: Date.now() - started,
+    });
 
     return buildFallbackEvent(classified.aiStatus, classified.errorNote);
   }

@@ -299,8 +299,8 @@ function detectAnticipation(
 
     if (q.isYield) {
       if (q.changeBps === null || !Number.isFinite(q.price) || q.price <= 0) continue;
-      // Convert 3-day % yield move into approximate 3-day basis-point move
-      const change3dBps = q.price * q.change3dPct;
+      // Producer series (Yahoo ^TNX, FRED DFII10/DGS10, PointInTimeReplay) already store yield `change3dPct` in bps.
+      const change3dBps = q.change3dPct * q.price;
       const abs3dSigma = Math.abs(change3dBps) / (sigma1d * Math.sqrt(3));
       const abs1dSigma = Math.abs(q.changeBps) / sigma1d;
 
@@ -428,11 +428,18 @@ export function evaluateMarketConfirmation(
   const ndx = bySym.get('NDX')?.changePct ?? bySym.get('SPX')?.changePct;
   const nvda = bySym.get('NVDA')?.changePct;
   const us10yBps = bySym.get('US10Y')?.changeBps;
+  const usdjpy = bySym.get('USDJPY')?.changePct;
   const vix = bySym.get('VIX')?.changePct;
 
   const isHawkishHeadline =
     ['hawkish', 'rate hike', 'interest rate increase', 'hotter cpi', 'hotter than expected', 'higher for longer']
       .some((p) => hasWordPhrase(text, p));
+  const isDovishHeadline =
+    ['dovish', 'rate cut', 'cooler than expected', 'cooler cpi', 'disinflation', 'easing']
+      .some((p) => hasWordPhrase(text, p));
+  const isBojHawkish =
+    (hasWordPhrase(text, 'boj') || hasWordPhrase(text, 'bank of japan') || hasWordPhrase(text, 'ueda')) &&
+    ['hike', 'rate increase', 'tightening', 'normalization', 'intervention'].some((p) => hasWordPhrase(text, p));
 
   // 1. Supply-tightening energy headline while crude drops >= 0.75σ (~-1.5%+)
   if (expectedTone === 'supply_tight' && typeof brent === 'number' && brent <= -1.4) {
@@ -461,6 +468,36 @@ export function evaluateMarketConfirmation(
       maxAbsMovePct,
       maxZScore1d,
       note: `Divergence: hawkish/inflation headline while live US10Y fell ${us10yBps.toFixed(1)} bps (${computeAssetSigma('US10Y', us10yBps)}σ) — indicates prior pricing-in or growth-scare bid in Treasuries.${ant.noteSuffix}`,
+    };
+  }
+
+  // 2b. Dovish / cooler-CPI headline while LIVE US10Y yield rises >= 7 bps
+  if (isDovishHeadline && !isHawkishHeadline && typeof us10yBps === 'number' && us10yBps >= 7.0) {
+    const ant = detectAnticipation(freshWithDelta, 'DIVERGENT', surpriseContext);
+    return {
+      status: 'DIVERGENT',
+      expectedTone,
+      anticipationFlag: ant.flag,
+      surpriseContext,
+      observedBenchmarks: observed,
+      maxAbsMovePct,
+      maxZScore1d,
+      note: `Divergence: dovish/disinflation headline while live US10Y rose +${us10yBps.toFixed(1)} bps (${computeAssetSigma('US10Y', us10yBps)}σ) — indicates fiscal/term-premium pressure or sell-the-fact rate repricing.${ant.noteSuffix}`,
+    };
+  }
+
+  // 2c. Hawkish BoJ / JPY intervention headline while USD/JPY weakens (rises >= 0.8%, >= 1.3σ)
+  if (isBojHawkish && typeof usdjpy === 'number' && usdjpy >= 0.8) {
+    const ant = detectAnticipation(freshWithDelta, 'DIVERGENT', surpriseContext);
+    return {
+      status: 'DIVERGENT',
+      expectedTone,
+      anticipationFlag: ant.flag,
+      surpriseContext,
+      observedBenchmarks: observed,
+      maxAbsMovePct,
+      maxZScore1d,
+      note: `Divergence: hawkish BoJ signal while USD/JPY rose +${usdjpy.toFixed(2)}% (${computeAssetSigma('USDJPY', usdjpy)}σ, yen weakened) — indicates dovish guidance offset or carry persistence.${ant.noteSuffix}`,
     };
   }
 

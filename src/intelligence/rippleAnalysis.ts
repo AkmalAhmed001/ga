@@ -74,6 +74,9 @@ export function inferDomainFromEvent(event: CentralPoolEvent): string {
     trade: 'trade',
     shipping: 'shipping',
     regulatory: 'regulatory',
+    pk_logistics: 'shipping',
+    pk_realestate: 'equities',
+    pk_politics: 'geopolitics',
   };
   if (canonical && canonicalMap[canonical]) {
     return canonicalMap[canonical];
@@ -100,6 +103,21 @@ export function inferDomainFromEvent(event: CentralPoolEvent): string {
   return mapped ?? 'geopolitics';
 }
 
+const RIPPLE_DOMAIN_ALIASES: Record<string, string> = {
+  pk_rates: 'rates',
+  pk_commodities: 'commodities',
+  pk_logistics: 'shipping',
+  pk_equities: 'equities',
+};
+
+function sectorMatchesGraphNode(sector: PersonaSector, graphNode: string): boolean {
+  if (!sector) return false;
+  if (sector.domain === graphNode) return true;
+  return sector.rippleDomains.some(
+    (d) => d === graphNode || RIPPLE_DOMAIN_ALIASES[d] === graphNode
+  );
+}
+
 export function analyzeRipples(
   event: CentralPoolEvent,
   userSectors: PersonaSector[],
@@ -107,7 +125,7 @@ export function analyzeRipples(
 ): RippleAlert[] {
   const eventDomain = inferDomainFromEvent(event);
   const alerts: RippleAlert[] = [];
-  const visited = new Set<string>();
+  const bestConfidenceByDomain = new Map<string, number>();
   const eventText = `${event.headline} ${event.sections?.event ?? ''} ${event.keywords.join(' ')}`;
 
   const queue: Array<{ domain: string; path: string[]; mechanisms: string[]; lag: number; confidence: number }> = [
@@ -115,16 +133,20 @@ export function analyzeRipples(
   ];
 
   while (queue.length > 0) {
+    // Process highest-confidence frontier first (best-first search) so stronger multi-hop paths aren't shadowed
+    queue.sort((a, b) => b.confidence - a.confidence);
     const current = queue.shift()!;
     const currentDepth = current.path.length - 1;
 
     if (currentDepth >= maxDepth) continue;
-    if (visited.has(current.domain)) continue;
-    visited.add(current.domain);
+    const prevBest = bestConfidenceByDomain.get(current.domain);
+    if (prevBest !== undefined && prevBest >= current.confidence) continue;
+    bestConfidenceByDomain.set(current.domain, current.confidence);
 
     const edges = TRANSMISSION_GRAPH.filter(e => e.from === current.domain);
 
     for (const edge of edges) {
+      if (current.path.includes(edge.to)) continue;
       if (edge.conditions && edge.conditions.length > 0) {
         const conditionMet = edge.conditions.some((c) =>
           matchesWholeKeyword(eventText, c, { allowSimplePlural: true })
@@ -140,11 +162,10 @@ export function analyzeRipples(
       const nextLag = current.lag + edge.typicalLagHours;
       const nextDepth = currentDepth + 1;
 
-      const matchedSector = userSectors.find(s => s.domain === edge.to || s.rippleDomains.includes(edge.to));
+      const matchedSector = userSectors.find((s) => sectorMatchesGraphNode(s, edge.to));
 
       if (matchedSector && nextDepth >= 2) {
         const alertType = classifyAlertType(event, edge, matchedSector);
-
         alerts.push({
           degree: nextDepth,
           path: nextPath,

@@ -54,12 +54,36 @@ export function validatePrioritiesPayload(
           .filter((k) => k.length >= 2)
           .slice(0, 20)
       : [];
+    let exposureSpec: UserPriority['exposureSpec'] = undefined;
+    if (item.exposureSpec && typeof item.exposureSpec === 'object') {
+      const rawSpec = item.exposureSpec as Record<string, unknown>;
+      const cleanList = (v: unknown, maxLen: number) =>
+        Array.isArray(v)
+          ? v
+              .map((s) => String(s).trim().slice(0, maxLen))
+              .filter((s) => s.length >= 1)
+              .slice(0, 12)
+          : undefined;
+      const horizonRaw = String(rawSpec.horizon ?? '').trim();
+      const validHorizon =
+        horizonRaw === 'intraday' || horizonRaw === 'swing' || horizonRaw === 'multi_quarter'
+          ? horizonRaw
+          : undefined;
+      exposureSpec = {
+        tickers: cleanList(rawSpec.tickers, 24),
+        benchmarks: cleanList(rawSpec.benchmarks, 24),
+        channels: cleanList(rawSpec.channels, 48),
+        geography: cleanList(rawSpec.geography, 80),
+        horizon: validHorizon,
+      };
+    }
     cleaned.push({
       slot: (idx + 1) as 1 | 2 | 3,
       domain: domain as IntelligenceDomain,
       focusTitle,
       keywords,
       exposureContext,
+      ...(exposureSpec ? { exposureSpec } : {}),
     });
   }
   return cleaned as [UserPriority, UserPriority, UserPriority];
@@ -543,6 +567,10 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
     const userId = String(req.params.userId ?? '').trim();
     if (!USER_ID_PATTERN.test(userId)) {
       res.status(400).json({ error: 'Invalid user profile identifier.' });
+      return;
+    }
+    if (!db.getUserProfile(userId)) {
+      res.status(404).json({ error: 'User profile not found.' });
       return;
     }
     const limit = Number(req.query.limit ?? 20);

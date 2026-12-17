@@ -154,16 +154,23 @@ export function BriefingsView({
   };
 
   const visibleBriefings = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
     // Handle ripple and opportunity tabs
     if (filter === 'ripple') {
-      return rippleAlerts.map((alert, idx) => ({
-        id: `ripple-${alert.targetSector}-${idx}`,
-        event: {
-          id: alert.targetSector,
-          headline: `Ripple: ${alert.path.join(' → ')}`,
-          accessionCode: `RIPPLE-${alert.degree}`,
-          domain: alert.targetSector as any,
-          region: alert.targetSector,
+      return rippleAlerts
+        .filter((alert) => {
+          if (!query) return true;
+          const haystack = `${alert.targetSector} ${alert.path.join(' ')} ${alert.mechanism} ${alert.sourceAccession ?? ''}`.toLowerCase();
+          return haystack.includes(query);
+        })
+        .map((alert, idx) => ({
+          id: `ripple-${alert.targetSector}-${idx}`,
+          event: {
+            id: alert.sourceEventId ?? alert.targetSector,
+            headline: `Ripple: ${alert.path.join(' → ')}`,
+            accessionCode: alert.sourceAccession ?? `RIPPLE-${alert.degree}`,
+            domain: alert.targetSector as any,
+            region: alert.targetSector,
           timestamp: new Date().toISOString(),
           globalSignificance: Math.round(alert.confidence * 100),
           sections: { event: alert.mechanism, verification: '', context: '', relevance: '', implications: { positive: [], negative: [], neutralSummary: '' }, historicalContext: '', uncertainty: '' },
@@ -189,14 +196,20 @@ export function BriefingsView({
     }
 
     if (filter === 'opportunity') {
-      return opportunityAlerts.map((alert, idx) => ({
-        id: `opportunity-${alert.sector}-${idx}`,
-        event: {
-          id: alert.sector,
-          headline: `Opportunity: ${alert.opportunityType.replace('_', ' ')}`,
-          accessionCode: `OPP-${alert.timeHorizon.toUpperCase()}`,
-          domain: alert.sector as any,
-          region: alert.sector,
+      return opportunityAlerts
+        .filter((alert) => {
+          if (!query) return true;
+          const haystack = `${alert.sector} ${alert.opportunityType} ${alert.timeHorizon} ${JSON.stringify(alert)}`.toLowerCase();
+          return haystack.includes(query);
+        })
+        .map((alert, idx) => ({
+          id: `opportunity-${alert.sector}-${idx}`,
+          event: {
+            id: alert.sector,
+            headline: `Opportunity: ${alert.opportunityType.replace('_', ' ')}`,
+            accessionCode: `OPP-${alert.timeHorizon.toUpperCase()}`,
+            domain: alert.sector as any,
+            region: alert.sector,
           timestamp: new Date().toISOString(),
           globalSignificance: Math.round(alert.confidence * 100),
           sections: { event: alert.description, verification: '', context: '', relevance: '', implications: { positive: [], negative: [], neutralSummary: '' }, historicalContext: '', uncertainty: '' },
@@ -309,7 +322,7 @@ export function BriefingsView({
   const editionDateKey =
     distribution.todayDispatches[0]?.event.dateKey ??
     poolEvents[0]?.dateKey ??
-    '2026-12-04';
+    new Date().toISOString().slice(0, 10);
 
   const promptCount = distribution.promptInterrupts?.length ?? 0;
   const convenienceCount = distribution.atConvenienceDispatches?.length ?? 0;

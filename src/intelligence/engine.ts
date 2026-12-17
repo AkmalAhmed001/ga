@@ -1551,6 +1551,22 @@ export function inferSystemicBlindSpotMechanism(
     return 'Systemic clearing & counterparty liquidity channel: interbank, clearinghouse, or sovereign debt settlement stress transmits through collateral haircuts, dollar funding spreads, and cross-asset deleveraging.';
   }
 
+  if (
+    /\b(pboc|people's bank of china|yuan|cny|cnh)\b/.test(corpus) &&
+    /\b(rrr|stimulus|devaluation|fixing|easing|liquidity|rate cut|property support|deflation)\b/.test(corpus)
+  ) {
+    return 'China monetary & FX transmission channel: PBoC liquidity easing or yuan fixing shifts transmit directly through industrial metals (Copper), global crude demand, and USD/DXY cross-currency pricing.';
+  }
+
+  if (
+    /\b(bank failure|deposit run|regional bank|high yield|junk bond|private credit|cre|commercial real estate)\b/.test(
+      corpus
+    ) &&
+    /\b(contagion|default|spread|stress|write-down|insolvency|outflow|liquidity|downgrade)\b/.test(corpus)
+  ) {
+    return 'Corporate & bank credit-spread channel: private credit, CRE, or deposit stress widens IG/HY OAS spreads, tightens bank lending standards, and lifts demand for sovereign duration and USD funding.';
+  }
+
   return null;
 }
 
@@ -1580,7 +1596,7 @@ export function hasProfileSystemicBridge(
     .toLowerCase();
 
   const isRatesLiquidityMech =
-    /\b(boj|ecb|fed|fomc|clearing|clearinghouse|sovereign|repo|collateral|yen|carry|term-premium|cross-currency)\b/.test(
+    /\b(boj|ecb|fed|fomc|pboc|clearing|clearinghouse|sovereign|repo|collateral|yen|yuan|carry|term-premium|cross-currency|bank failure|deposit run|high yield|credit spread|private credit|cre)\b/.test(
       eventCorpus
     );
   const isEnergyMaritimeMech =
@@ -1594,7 +1610,7 @@ export function hasProfileSystemicBridge(
 
   if (
     isRatesLiquidityMech &&
-    /\b(rates|yield|yields|sovereign|treasury|gilt|gilts|fx|dollar|pkr|imf|equities|nasdaq|crypto|bitcoin|liquidity|banking|credit|bond)\b/.test(
+    /\b(rates|yield|yields|sovereign|treasury|gilt|gilts|fx|dollar|dxy|pkr|imf|equities|nasdaq|crypto|bitcoin|liquidity|banking|bank|banks|credit|bond|copper|metals|commodities)\b/.test(
       profileCorpus
     )
   ) {
@@ -1829,10 +1845,10 @@ export function hasDigitalAssetMarketStructureContext(corpus: string): boolean {
 }
 
 const FINANCE_MACRO_SIGNAL_PATTERNS: RegExp[] = [
-  /\b(federal reserve|fomc|fed\s+(?:official|governor|chair|vice\s+chair|president|policymaker|staff|minutes|report)|ecb|european central bank|boj|bank of japan|bank of england|boe|sbp|state bank|central bank|policy rate|interest rate|rate cut|rate hike|raise rates|inflation|cpi|pce|yields?|treasur(?:y|ies)|gilts?|jgb|repo|liquidity|quantitative tightening|balance sheet|monetary|fednow|bis|fsb)\b/i,
-  /\b(imf|tranche|world bank|adb|sovereign|eurobond|fiscal|budget|taxation|fbr|revenue|deficit|debt ceiling|appropriations?|chancellor|privatisation|privatization|remittances?|fx reserves?|foreign reserves?|exchange rate|forex|dollar|rupee|pkr|yen|sterling|gbp|currency)\b/i,
-  /\b(stablecoin|custody|etf|sec|edgar|fca|basel committee|equit(?:y|ies)|stock market|nasdaq|s&p|bond market|sovereign bond|credit spreads?|banking|bank|banks|settlement|clearing|tokenized|ipo|share placement|valuation|earnings|capex|hedge fund|derivatives|futures|options|vix|margin|collateral|binance|financial[- ]stability|systemic[- ]risk)\b/i,
-  /\b(tariffs?|ofac|ustr|export controls?|export rules?|import dut(?:y|ies)|customs|trade agreement|trade deal|trade pact|trade policy|semiconductors?|lithography|supply chains?|crude|brent|wti|oil exports?|oil production|oil inventories|pdvsa|lng|opec|diesel|gasoil|petroleum|freight|commercial shipping|shipping corridor|shipping lane|shipping insurance|maritime trade|maritime shipping|maritime corridor|maritime security|tanker|war-risk|underwriting|strait of hormuz|bab el-mandeb|port congestion|port closure|cpec|lithium|royalty|commodit(?:y|ies)|gold reserves?)\b/i,
+  /\b(federal reserve|fomc|fed\s+(?:official|governor|chair|vice\s+chair|president|policymaker|staff|minutes|report)|ecb|european central bank|boj|bank of japan|bank of england|boe|pboc|people's bank of china|sbp|state bank|central bank|policy rate|interest rate|rate cut|rate hike|raise rates|rrr cut|inflation|cpi|pce|yields?|treasur(?:y|ies)|gilts?|jgb|repo|liquidity|quantitative tightening|balance sheet|monetary|fednow|bis|fsb)\b/i,
+  /\b(imf|tranche|world bank|adb|sovereign|eurobond|fiscal|budget|taxation|fbr|revenue|deficit|debt ceiling|appropriations?|chancellor|privatisation|privatization|remittances?|fx reserves?|foreign reserves?|exchange rate|forex|dollar|rupee|pkr|yen|sterling|gbp|yuan|cny|currency)\b/i,
+  /\b(stablecoin|custody|etf|sec|edgar|fca|basel committee|basel iii|equit(?:y|ies)|stock market|nasdaq|s&p|bond market|sovereign bond|credit spreads?|banking|bank|banks|settlement|clearing|tokenized|ipo|share placement|valuation|earnings|capex|hedge fund|derivatives|futures|options|vix|margin|collateral|binance|financial[- ]stability|systemic[- ]risk|nvidia|nvda|tsmc|asml|jpmorgan|jpm|hyperscaler|data[- ]cent(?:er|re)|foundry)\b/i,
+  /\b(tariffs?|ofac|ustr|export controls?|export rules?|import dut(?:y|ies)|customs|trade agreement|trade deal|trade pact|trade policy|semiconductors?|lithography|supply chains?|crude|brent|wti|oil exports?|oil production|oil inventories|pdvsa|lng|opec|diesel|gasoil|petroleum|freight|commercial shipping|shipping corridor|shipping lane|shipping insurance|maritime trade|maritime shipping|maritime corridor|maritime security|tanker|war-risk|underwriting|strait of hormuz|bab el-mandeb|port congestion|port closure|cpec|lithium|copper|bullion|xau|royalty|commodit(?:y|ies)|gold reserves?)\b/i,
   /\b(sanctions?)\b(?=.*\b(iran|russia|venezuela|china|oil|crude|energy|bank|treasury|ofac|trade|export|semiconductor|tanker|financial)\b)|\b(iran|russia|venezuela|china|oil|crude|energy|bank|treasury|ofac|trade|export|semiconductor|tanker|financial)\b(?=.*\b(sanctions?)\b)/i,
 ];
 
@@ -2317,10 +2333,14 @@ export function scorePersonalRelevance(
       // Guard against a single stray generic keyword (e.g. "trade", "fiscal", "rate", "bank")
       // qualifying a high-severity event as a Direct Stake without a second term or specific entity/asset anchor.
       const HIGH_SPECIFICITY_ANCHORS = new Set([
-        'federal reserve', 'fomc', 'ecb', 'boj', 'boe', 'sbp', 'state bank', 'imf',
+        'federal reserve', 'fomc', 'ecb', 'boj', 'boe', 'pboc', 'sbp', 'state bank', 'imf',
         'ogra', 'fbr', 'pkr', 'kibor', 'cpec', 'psx', 'kse-100', 'kse100',
         'bitcoin', 'btc', 'ethereum', 'eth', 'solana', 'sol', 'crypto', 'stablecoin',
-        'nasdaq', 'nvidia', 'nvda', 'semiconductor', 'semiconductors', 'brent', 'wti',
+        'nasdaq', 'nvidia', 'nvda', 'tsmc', 'asml', 'amd', 'broadcom', 'avgo',
+        'microsoft', 'msft', 'amazon', 'amzn', 'alphabet', 'googl', 'jpmorgan', 'jpm',
+        'lockheed', 'rtx', 'semiconductor', 'semiconductors', 'brent', 'wti', 'crude',
+        'lng', 'gold', 'xau', 'copper', 'usdjpy', 'usd jpy', 'eurusd', 'eur usd',
+        'gbpusd', 'gbp usd', 'dxy', 'vix', 'us10y', 'real10y', 'tips',
         'opec', 'hormuz', 'strait of hormuz', 'ofac', 'ustr', 'gilt', 'gilts',
         'basel', 'sec', 'fca', 'export controls', 'export control', 'tariffs', 'tariff',
         'sanctions', 'sanction', 'sovereign', 'eurobond', 'treasury', 'treasuries',
@@ -2837,6 +2857,10 @@ export function buildCausalEvidenceChain(params: {
     AI_TECH_SECTOR_BRIDGE_RX.test(corpusLower);
   const isOilShipping = /\b(hormuz|bab el-mandeb|red sea|tanker|crude|brent|wti|opec)\b/.test(corpusLower);
   const isTariffTrade = /\b(tariff|ustr|ofac|sanction|export control)\b/.test(corpusLower);
+  const isPakistanMacro = /\b(pakistan|sbp|state bank of pakistan|ogra|imf tranche|pkr|kibor|fbr|cpec)\b/.test(corpusLower);
+  const isAiSemisCapex = /\b(nvidia|nvda|tsmc|asml|broadcom|avgo|amd|semiconductor|cowos|hbm|hyperscaler|capex|data cent(?:er|re)|deepseek|qwen)\b/.test(corpusLower);
+  const isCreditBankStress = /\b(jpmorgan|regional bank|cre|commercial real estate|high yield|credit spread|private credit|deposit run|bank failure|basel iii)\b/.test(corpusLower);
+  const isGoldRealYields = /\b(gold|bullion|xau|tips|real yield)\b/.test(corpusLower);
 
   let mechanismDetail =
     proposedMechanismText?.trim() ||
@@ -2881,6 +2905,42 @@ export function buildCausalEvidenceChain(params: {
       'Bilateral customs clearance volumes & container freight rates',
     ];
     downstreamTargets = 'sector earnings revisions, sovereign inflation swaps, and bilateral FX';
+  } else if (isPakistanMacro) {
+    mechanismDetail =
+      'Pakistan monetary/fiscal or OGRA fuel-pricing shifts transmit through SBP policy-rate spreads, external-reserve adequacy, domestic freight costs, and KSE-100 sector margins.';
+    missingIndicators = [
+      'SBP net international reserves (NIR) & weekly FX reserve release',
+      'PKR interbank vs open-market spread and 6M KIBOR auction cut-off yields',
+      'IMF Executive Board tranche disbursement & energy-tariff prior-action verification',
+    ];
+    downstreamTargets = 'USD/PKR exchange stability, T-bill/KIBOR curve, and Pakistan logistics/equity sectors';
+  } else if (isAiSemisCapex) {
+    mechanismDetail =
+      'Semiconductor supply-chain or hyperscaler AI capex revisions transmit via leading-edge wafer/HBM utilization, gross-margin trajectory, and Nasdaq-100 concentration multiples.';
+    missingIndicators = [
+      'Hyperscaler quarterly capex-to-cloud-revenue conversion disclosures',
+      'Foundry CoWoS packaging & HBM memory lead-time updates',
+      'Nasdaq-100 equal-weight vs cap-weight breadth and semiconductor ETF flows',
+    ];
+    downstreamTargets = 'NVDA/TSM/AVGO earnings expectations, hyperscaler multiples, and copper/power demand';
+  } else if (isCreditBankStress) {
+    mechanismDetail =
+      'Banking asset-quality or corporate credit-spread widening transmits via deposit betas, loan-loss provisioning, and tightening of leveraged-finance underwriting standards.';
+    missingIndicators = [
+      'US IG/HY OAS corporate credit spreads & CDX indices',
+      'Federal Reserve H.4.1 discount-window / repo facility uptake & bank deposit flows',
+      'CRE delinquency rates and money-center vs regional bank equity dispersion',
+    ];
+    downstreamTargets = 'US bank equity multiples, high-yield refinancing costs, and Treasury safe-haven demand';
+  } else if (isGoldRealYields) {
+    mechanismDetail =
+      'Gold macro transmission reflects the balance between US 10Y TIPS real yields, USD funding strength, and sovereign reserve accumulation.';
+    missingIndicators = [
+      'US 10Y TIPS real-yield move vs spot XAU/USD covariance',
+      'Official-sector central bank bullion reserve filings (WGC / IMF IFS)',
+      'COMEX open interest & physically backed gold ETF net flows',
+    ];
+    downstreamTargets = 'Spot Gold (XAU), 10Y TIPS real yields, and sovereign reserve diversification';
   } else {
     missingIndicators = [
       'Primary cross-currency basis / funding spread confirmation',

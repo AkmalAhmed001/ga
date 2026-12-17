@@ -2,7 +2,7 @@ import { GuardianAngelDatabase } from '../server/db';
 import { UserProfile, UserPriority, DecisionAuditReasonCode } from './types';
 import { getProfileSectors, getEventSectorRelevance } from './sectorMapping';
 import { MarketContextSnapshot } from './types';
-import { PERSONA_SECTORS } from '../config/personas';
+import { matchesWholeKeyword } from './textMatch';
 
 export interface CalibrationOutcome {
   keywordAdjustments: number;
@@ -73,6 +73,7 @@ function classifyDispatchOutcomes(
   profile: UserProfile
 ): Array<{
   accessionId: string;
+  eventText: string;
   outcome: 'validated' | 'false_alarm' | 'missed';
   magnitude: number;
   matchedPriority: UserPriority | null;
@@ -82,6 +83,7 @@ function classifyDispatchOutcomes(
   const eventByAccession = new Map(allEvents.map((e) => [e.accessionCode, e]));
   const results: Array<{
     accessionId: string;
+    eventText: string;
     outcome: 'validated' | 'false_alarm' | 'missed';
     magnitude: number;
     matchedPriority: UserPriority | null;
@@ -92,6 +94,7 @@ function classifyDispatchOutcomes(
     const event = eventByAccession.get(dispatch.accessionId) ?? allEvents.find((e) => e.id === dispatch.accessionId);
     if (!event) continue;
 
+    const eventText = `${event.headline} ${event.sections?.event ?? ''} ${(event.keywords ?? []).join(' ')}`;
     const isDispatched = dispatch.deliveryLane !== 'suppressed';
 
     if (isDispatched) {
@@ -101,6 +104,7 @@ function classifyDispatchOutcomes(
 
       results.push({
         accessionId: dispatch.accessionId,
+        eventText,
         outcome: magnitude >= 2.0 ? 'validated' : 'false_alarm',
         matchedPriority,
         magnitude,
@@ -111,6 +115,7 @@ function classifyDispatchOutcomes(
       if (missed) {
         results.push({
           accessionId: dispatch.accessionId,
+          eventText,
           outcome: 'missed',
           matchedPriority: null,
           magnitude: missed.magnitude,
@@ -262,17 +267,27 @@ function adjustKeywordWeights(
   profile: UserProfile,
   outcomes: Array<{
     accessionId: string;
+    eventText: string;
     outcome: string;
     matchedPriority: UserPriority | null;
     matchedSectors: string[];
   }>
 ): number {
   let adjustments = 0;
+  let profileMutated = false;
+  const updatedPriorities = profile.priorities.map((p) => ({
+    ...p,
+    keywords: [...p.keywords],
+  })) as [UserPriority, UserPriority, UserPriority];
 
-  for (const priority of profile.priorities) {
-    for (const keyword of priority.keywords) {
+  for (const priority of updatedPriorities) {
+    const snapshotKeywords = [...priority.keywords];
+    for (const keyword of snapshotKeywords) {
       const relevantOutcomes = outcomes.filter(
-        (o) => o.matchedPriority?.slot === priority.slot && o.matchedSectors.length > 0
+        (o) =>
+          o.matchedPriority?.slot === priority.slot &&
+          o.matchedSectors.length > 0 &&
+          matchesWholeKeyword(o.eventText, keyword, { allowSimplePlural: true })
       );
 
       if (relevantOutcomes.length < 3) continue;
@@ -284,6 +299,7 @@ function adjustKeywordWeights(
       const validationRate = validated / total;
 
       const currentIndex = priority.keywords.indexOf(keyword);
+      if (currentIndex === -1) continue;
       const currentWeight = Math.max(0.05, 1.0 - currentIndex * 0.05);
 
       let newWeight = currentWeight;
@@ -291,12 +307,26 @@ function adjustKeywordWeights(
       else if (validationRate < 0.3) newWeight = Math.max(0.05, currentWeight - 0.05);
 
       if (Math.abs(newWeight - currentWeight) > 0.02) {
-        reorderKeyword(db, profile.id, priority.slot, keyword, newWeight);
+        const otherKeywords = priority.keywords.filter((k) => k !== keyword);
+        const clampedWeight = Math.max(0, Math.min(1.0, newWeight));
+        const insertIndex = Math.max(
+          0,
+          Math.min(otherKeywords.length, Math.round((1.0 - clampedWeight) / 0.05))
+        );
+        otherKeywords.splice(insertIndex, 0, keyword);
+        priority.keywords = otherKeywords;
+        profileMutated = true;
+
         logCalibration(db, profile.id, 'CALIBRATION_KEYWORD_WEIGHT',
           `keyword=${keyword}, slot=${priority.slot}, ${currentWeight.toFixed(2)}→${newWeight.toFixed(2)}, validated=${validated}/${total}`);
         adjustments++;
       }
     }
+  }
+
+  if (profileMutated) {
+    db.updateUserProfile(profile.id, { priorities: updatedPriorities });
+    db.invalidatePortfolioSynthesis(profile.id);
   }
 
   return adjustments;
@@ -359,21 +389,102 @@ function adjustSectorThresholds(
 }
 
 /**
- * Update source predictive scores
+ * Update source predictive scores by evaluating each provider's canonical events against
+ * subsequent market moves across recorded snapshots.
  */
 function updateSourcePredictiveScores(
   db: GuardianAngelDatabase,
   marketHistory: MarketContextSnapshot[]
 ): number {
-  // Simplified - would need events by source in DB
-  return 0;
+  const events = db.getAllCanonicalEvents(200);
+  if (events.length === 0 || marketHistory.length === 0) return 0;
+
+  const sourceStats = new Map<string, { total: number; validated: number }>();
+  for (const ev of events) {
+    const providerIds = ev.sourceProviderIds ?? [];
+    if (providerIds.length === 0) continue;
+    const evMs = new Date(ev.timestamp).getTime();
+    if (!Number.isFinite(evMs)) continue;
+
+    // Check if any asset in snapshots within [T0, T0+24h] moved >= 1.5%
+    let maxMove = 0;
+    for (const snap of marketHistory) {
+      if (!snap.updatedAt) continue;
+      const sMs = new Date(snap.updatedAt).getTime();
+      if (!Number.isFinite(sMs) || sMs < evMs || sMs > evMs + 24 * 60 * 60 * 1000) continue;
+      for (const eq of snap.equities ?? []) {
+        const m = typeof eq.changeBps === 'number' ? Math.abs(eq.changeBps) / 7 : Math.abs(eq.change24hPct ?? 0);
+        if (m > maxMove) maxMove = m;
+      }
+      for (const cmd of snap.commodities ?? []) {
+        const m = Math.abs(cmd.change24hPct ?? 0);
+        if (m > maxMove) maxMove = m;
+      }
+    }
+    const isHit = maxMove >= 1.5;
+    for (const pid of providerIds) {
+      const entry = sourceStats.get(pid) ?? { total: 0, validated: 0 };
+      entry.total += 1;
+      if (isHit) entry.validated += 1;
+      sourceStats.set(pid, entry);
+    }
+  }
+
+  let updates = 0;
+  const profiles = db.getAllUserProfiles();
+  const auditUserId = profiles[0]?.id;
+  if (!auditUserId) return 0;
+
+  for (const [sourceId, stats] of sourceStats.entries()) {
+    if (stats.total < 5) continue;
+    const hitRatePct = Math.round((stats.validated / stats.total) * 100);
+    logCalibration(
+      db,
+      auditUserId,
+      'CALIBRATION_SOURCE_SCORE_UPDATED',
+      `source=${sourceId}, predictive_hit_rate=${hitRatePct}% (${stats.validated}/${stats.total})`
+    );
+    updates += 1;
+  }
+  return updates;
 }
 
 /**
- * Mine precursor patterns from event_deltas
+ * Mine precursor patterns from event_deltas (e.g. corroboration_upgrade -> severity_escalation).
  */
 function minePrecursorPatterns(db: GuardianAngelDatabase): { added: number; removed: number } {
-  // Simplified implementation
+  const events = db.getAllCanonicalEvents(200);
+  const profiles = db.getAllUserProfiles();
+  const auditUserId = profiles[0]?.id;
+  if (!auditUserId || events.length === 0) return { added: 0, removed: 0 };
+
+  let escalationSequences = 0;
+  for (const ev of events) {
+    const deltas = ev.updates ?? [];
+    if (deltas.length < 2) continue;
+    const hasEscalation = deltas.some(
+      (d) =>
+        (d.deltaType === 'severity_escalation' || d.deltaType === 'Material Escalation') &&
+        typeof d.newSeverity === 'number' &&
+        d.newSeverity >= 85
+    );
+    const hasEarlyCorroboration = deltas.some(
+      (d) => d.deltaType === 'corroboration_upgrade' || d.deltaType === 'Corroboration'
+    );
+    if (hasEscalation && hasEarlyCorroboration) {
+      escalationSequences += 1;
+    }
+  }
+
+  if (escalationSequences >= 2) {
+    logCalibration(
+      db,
+      auditUserId,
+      'CALIBRATION_PATTERN_ADDED',
+      `pattern=corroboration_upgrade_to_escalation, observed_clusters=${escalationSequences}`
+    );
+    return { added: 1, removed: 0 };
+  }
   return { added: 0, removed: 0 };
 }
 
@@ -388,7 +499,7 @@ function logCalibration(
     sweepId: 'daily-calibration',
     accessionId: 'CALIBRATION',
     userId,
-    matchedStakes: [],
+    matchedStakes: detail ? [detail] : [],
     deliveryLane: 'suppressed',
     reasonCode,
     evaluatedAt: new Date().toISOString(),

@@ -557,8 +557,20 @@ export class IntelligenceScheduler {
         options.includeGemini !== false &&
         (aiStatus === 'active' || (aiStatus === 'quota-limited' && resolveGeminiApiKey() !== null))
       ) {
-        const candidates = canonicalPool
-          .filter((ev) => ev.processingTier === 'Direct Verified Wire' && ev.globalSignificance >= 78)
+        const freshThresholdMs = Date.now() - 48 * 60 * 60 * 1000;
+        const freshCandidates = canonicalPool.filter(
+          (ev) =>
+            ev.processingTier === 'Direct Verified Wire' &&
+            ev.globalSignificance >= 78 &&
+            new Date(ev.timestamp).getTime() >= freshThresholdMs
+        );
+        const candidatePool =
+          freshCandidates.length > 0
+            ? freshCandidates
+            : canonicalPool.filter(
+                (ev) => ev.processingTier === 'Direct Verified Wire' && ev.globalSignificance >= 78
+              );
+        const candidates = candidatePool
           .sort(
             (a, b) =>
               b.sources.length * 10 + b.globalSignificance - (a.sources.length * 10 + a.globalSignificance)
@@ -600,6 +612,13 @@ export class IntelligenceScheduler {
             basketConcentrations: deriveUserBasketConcentrations(allProfiles),
             registry: this.sourceRegistry,
             analyticalLensBlock: analyticalLensBlock || undefined,
+            onUsage: (usage) => {
+              this.db.recordLlmUsage({
+                sweepId,
+                stage: 'stage1_multilens',
+                ...usage,
+              });
+            },
           });
           if (enriched.aiStatus === 'quota-limited') {
             aiStatus = 'quota-limited';
@@ -661,7 +680,10 @@ export class IntelligenceScheduler {
         unconfirmedInterrupts += baselineWhole.events.filter((e) => e.unconfirmedInterruptFlag).length;
 
         const exactHit = this.db.getCachedPortfolioSynthesis(profile.id, baselineWhole.queueHash);
-        if (exactHit) {
+        if (
+          exactHit &&
+          !(exactHit.synthesisMode === 'deterministic_matrix' && options.includeGemini !== false && aiStatus === 'active')
+        ) {
           synthesisCacheHits += 1;
         } else {
           synthesisCacheMisses += 1;
@@ -789,8 +811,12 @@ export class IntelligenceScheduler {
           });
         }
 
-        // Log opportunity alerts to decision_audit
+        // Log opportunity alerts to decision_audit (deduplicated per user/sector/type)
+        const recordedOppKeys = this.db.getRecordedOpportunityAuditKeys(profile.id);
         for (const oppAlert of dist.opportunityAlerts) {
+          const oppKey = `${oppAlert.sector}::${oppAlert.opportunityType}`;
+          if (recordedOppKeys.has(oppKey)) continue;
+          recordedOppKeys.add(oppKey);
           auditBatch.push({
             auditId: `aud-${crypto.randomBytes(5).toString('hex')}`,
             sweepId,

@@ -1207,6 +1207,10 @@ export class GuardianAngelDatabase {
       )
       .all(limit) as Array<Record<string, unknown>>;
 
+    if (rows.length === 0) return [];
+
+    const accessionIds = rows.map((r) => String(r.accession_id));
+    const placeholders = accessionIds.map(() => '?').join(', ');
     const deltasByAccession = new Map<string, MaterialUpdate[]>();
     const deltaRows = this.db
       .prepare(
@@ -1214,10 +1218,11 @@ export class GuardianAngelDatabase {
         SELECT delta_id, accession_id, detected_at, delta_type,
                previous_severity, new_severity, summary_text, source_id
         FROM event_deltas
+        WHERE accession_id IN (${placeholders})
         ORDER BY detected_at DESC
       `
       )
-      .all() as Array<Record<string, unknown>>;
+      .all(...accessionIds) as Array<Record<string, unknown>>;
 
     for (const d of deltaRows) {
       const acc = String(d.accession_id);
@@ -3407,6 +3412,29 @@ export class GuardianAngelDatabase {
         const stakes = JSON.parse(String(r.matched_stakes_json ?? '[]')) as string[];
         const target = stakes[0] ?? '';
         if (acc && target) keys.add(`${acc}::${target}`);
+      } catch {
+        // Ignore malformed row
+      }
+    }
+    return keys;
+  }
+
+  public getRecordedOpportunityAuditKeys(userId: string): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT matched_stakes_json
+         FROM decision_audit
+         WHERE user_id = ? AND reason_code = 'OPPORTUNITY_ALERT_GENERATED'`
+      )
+      .all(userId) as Array<Record<string, unknown>>;
+
+    const keys = new Set<string>();
+    for (const r of rows) {
+      try {
+        const stakes = JSON.parse(String(r.matched_stakes_json ?? '[]')) as string[];
+        const sector = stakes[0] ?? '';
+        const oppType = stakes[1] ?? '';
+        if (sector && oppType) keys.add(`${sector}::${oppType}`);
       } catch {
         // Ignore malformed row
       }

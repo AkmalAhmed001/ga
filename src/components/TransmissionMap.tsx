@@ -84,10 +84,18 @@ export function TransmissionMap({
 
   const relevantRippleAlerts = useMemo(() => {
     if (viewMode === 'opportunity') return [];
-    return rippleAlerts.filter(alert =>
-      !selectedEventId ||
-      poolEvents.find(e => e.id === selectedEventId)?.canonicalDomain === resolveSectorInfo(alert.targetSector).domain
-    );
+    if (!selectedEventId) return rippleAlerts;
+    const selectedEvent = poolEvents.find((e) => e.id === selectedEventId);
+    return rippleAlerts.filter((alert) => {
+      if (alert.sourceEventId && alert.sourceEventId === selectedEventId) return true;
+      if (alert.sourceAccession && selectedEvent?.accessionCode && alert.sourceAccession === selectedEvent.accessionCode) {
+        return true;
+      }
+      if (!selectedEvent) return false;
+      const targetInfo = resolveSectorInfo(alert.targetSector);
+      const selectedDomain = selectedEvent.canonicalDomain;
+      return targetInfo.domain === selectedDomain;
+    });
   }, [rippleAlerts, viewMode, selectedEventId, poolEvents]);
 
   const relevantOpportunityAlerts = useMemo(() => {

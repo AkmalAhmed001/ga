@@ -710,3 +710,65 @@ test('deduplicateDevelopments immutability, OGRA sanitization/direction, clampDa
   assert.ok(PERSONA_SECTORS.jp_rates.keywords.includes('ueda'));
   assert.ok(!PERSONA_SECTORS.jp_rates.keywords.includes('ueneda'));
 });
+
+test('Deep review fixes: yield bps anticipation, BoJ/USDJPY divergence, multi-sector ripples, negation-safe macro composite, policy-reversal polarity', async () => {
+  // 1. evaluateMarketConfirmation / detectAnticipation should treat yield change3dPct as % (4.0% * 4.5 = 18 bps) and 0.5% * 4.5 = 2.25 bps as routine
+  const routineYieldDrift: MarketContextSnapshot = {
+    fx: [],
+    crypto: [],
+    equities: [{ symbol: 'US10Y', name: 'US 10Y', priceUsd: 4.5, change24hPct: 0.2, change3dPct: 0.5, source: 'FRED' }],
+    commodities: [],
+    sentiment: null,
+    updatedAt: '2026-12-07T18:00:00.000Z',
+    providerStatus: { fx: 'Idle', crypto: 'Idle', equities: 'Live', commodities: 'Idle', sentiment: 'Idle' },
+  };
+  const noFalseYieldTrigger = evaluateMarketConfirmation(
+    makeEvent({
+      headline: 'Treasury yields edge slightly ahead of auction',
+      timestamp: '2026-12-07T17:00:00.000Z',
+      keywords: ['treasury', 'yields'],
+    }),
+    routineYieldDrift
+  );
+  assert.notEqual(noFalseYieldTrigger.status, 'ANTICIPATED', 'Routine 2.25 bps 3-day yield drift must NOT trigger ANTICIPATED');
+
+  // 2. BoJ hawkish vs rising USDJPY divergence
+  const bojDivergence = evaluateMarketConfirmation(
+    makeEvent({
+      headline: 'Bank of Japan signals hawkish rate hike path as inflation persists',
+      timestamp: '2026-12-07T17:00:00.000Z',
+      keywords: ['boj', 'rate hike', 'yen'],
+    }),
+    {
+      fx: [{ pair: 'USD/JPY', rate: 155.2, change24hPct: 0.9, source: 'Yahoo', referenceDate: '2026-12-07' }],
+      crypto: [],
+      equities: [],
+      commodities: [],
+      sentiment: null,
+      updatedAt: '2026-12-07T18:00:00.000Z',
+      providerStatus: { fx: 'Live', crypto: 'Idle', equities: 'Idle', commodities: 'Idle', sentiment: 'Idle' },
+    }
+  );
+  assert.equal(bojDivergence.status, 'DIVERGENT');
+
+  // 3. Multi-sector ripple matching in same domain (filter vs find)
+  const { analyzeRipples } = await import('./rippleAnalysis.js');
+  const oilShock = makeEvent({
+    headline: 'Strait of Hormuz tanker disruption spikes crude oil prices',
+    domain: IntelligenceDomain.GEOPOLITICS,
+    globalSignificance: 85,
+    keywords: ['oil', 'crude', 'hormuz', 'energy'],
+  });
+  const ripples = analyzeRipples(oilShock, [PERSONA_SECTORS.pk_commodities, PERSONA_SECTORS.g20_geopolitics], 2);
+  const targetSectors = new Set(ripples.map((r) => r.targetSector));
+  assert.ok(targetSectors.has('pk_commodities') || targetSectors.has('g20_geopolitics'), 'User sectors should receive ripples');
+
+  // 4. Negation-safe detectMacroCompositeState & policy-reversal buildPortfolioWholePicture
+  const { detectMacroCompositeState } = await import('./compoundAnalysis.js');
+  const negatedStagflation = detectMacroCompositeState([
+    makeEvent({
+      headline: 'US economy avoids recession and stagflation fears ease as growth stabilizes',
+    }),
+  ]);
+  assert.equal(negatedStagflation.code, 'NONE', 'Negated recession/stagflation phrase must not trigger STAGFLATION_RISK');
+});

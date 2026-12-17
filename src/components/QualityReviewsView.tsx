@@ -130,7 +130,7 @@ interface ArchetypeCatalogItem {
     statisticallyMeaningful: boolean;
     hitRate1SigmaPct: number | null;
     hitRate1SigmaCi95: { low: number; high: number };
-    calibrationGate: { eligible: boolean; failureReason: string | null };
+    calibrationGate: { eligible: boolean; reasons: string[] };
   }>;
 }
 
@@ -1093,6 +1093,7 @@ export function QualityReviewsView({
                         className={`font-semibold ${
                           stat?.statisticallyMeaningful ? 'text-[#1E6B4B]' : 'text-[#78716C]'
                         }`}
+                        title={stat?.calibrationGate?.reasons?.join('; ') || undefined}
                       >
                         {stat?.statisticallyMeaningful ? 'n ≥ 20' : 'Awaiting n ≥ 20'}
                       </span>

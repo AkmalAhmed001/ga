@@ -10,7 +10,7 @@ import {
   UserPriority,
   UserProfile,
 } from './types';
-import { buildCausalEvidenceChain } from './engine';
+import { buildCausalEvidenceChain, stripNegatedAbsenceClauses } from './engine';
 import { classifyEventArchetypes, EVENT_ARCHETYPES } from './archetypeEngine';
 import {
   evaluateMarketConfirmation,
@@ -292,7 +292,11 @@ export function detectMacroCompositeState(events: CentralPoolEvent[]): MacroComp
   const creditStressIds: string[] = [];
 
   for (const ev of events) {
-    const t = `${ev.headline} ${ev.sections?.event ?? ''}`;
+    const raw = `${ev.headline} ${ev.sections?.event ?? ''}`;
+    const t = stripNegatedAbsenceClauses(raw).replace(
+      /\b(?:no|not|avoids?|averted|prevented|without)\s+(?:a\s+|an\s+|any\s+)?(?:recession|default|bank failure|credit stress|deposit run|turmoil|liquidity crunch|inflation|rate hike)\b/gi,
+      ' '
+    );
     if (
       /\b(hotter cpi|hot cpi|sticky inflation|inflation accelerates|inflation stalls|inflation rebounds|inflation rises|core cpi above|core pce above|prices paid surges?|oil price shock|high inflation)\b/i.test(t)
     ) {
@@ -519,9 +523,17 @@ function classifyStakeCellForce(
 
   const headwindHits = headwindPhrases.filter((p) => hasWordPhrase(eventText, p));
   const tailwindHits = tailwindPhrases.filter((p) => hasWordPhrase(eventText, p));
+  const hasReversalOrRelief =
+    ['removes from sanctions', 'lifted sanctions', 'waiver', 'exemption', 'de-escalation', 'ceasefire', 'scrapping', 'tariff reversal', 'tariff delay', 'tariff pause'].some((p) =>
+      hasWordPhrase(eventText, p)
+    ) || /\b(?:suspends?|delays?|lifts?|lifted|removes?|rescinds?|waives?)\s+(?:[a-z0-9-]+\s+){0,2}(?:tariffs?|sanctions?|duties|restrictions?|export controls?)\b/i.test(eventText);
 
-  let hasPressure = headwindHits.length > 0;
-  let hasSupport = tailwindHits.length > 0;
+  const effectiveHeadwindHits = hasReversalOrRelief
+    ? headwindHits.filter((h) => !['tariff', 'tariffs', 'sanction', 'sanctions', 'restriction', 'restrictions', 'war risk'].includes(h))
+    : headwindHits;
+
+  let hasPressure = effectiveHeadwindHits.length > 0;
+  let hasSupport = tailwindHits.length > 0 || hasReversalOrRelief;
 
   // Asset-class & FX-pair polarity overrides (grounded in real market mechanics)
   const stakeLower = `${priority.focusTitle} ${priority.exposureContext}`.toLowerCase();
@@ -532,6 +544,7 @@ function classifyStakeCellForce(
   const isGoldSafeHaven = /\b(gold|xau|bullion|defense|lockheed|rtx|treasury)\b/.test(stakeLower);
   const isCrudeStake = /\b(crude|brent|wti|oil|energy|opec)\b/.test(stakeLower) && !/\b(pakistan|logistics|diesel|ogra|freight)\b/.test(stakeLower);
   const isEnergyImporter = /\b(pakistan|logistics|diesel|ogra|freight|airlines)\b/.test(stakeLower);
+  const isCryptoStake = /\b(bitcoin|btc|ethereum|eth|crypto|digital asset|stablecoin)\b/.test(stakeLower);
 
   if (isDxyStake) {
     if (isHawkishFed) {
@@ -570,9 +583,16 @@ function classifyStakeCellForce(
       hasWordPhrase(eventText, p)
     );
     const higherRealYield = isHawkishFed || hasWordPhrase(eventText, 'real yield') || hasWordPhrase(eventText, 'higher for longer');
+    const lowerRealYield = isDovishFed || ['cooler cpi', 'disinflation', 'central bank buying', 'reserve'].some((p) => hasWordPhrase(eventText, p));
     if (geoStress) {
       hasSupport = true; // Safe-haven bid
       hasPressure = higherRealYield; // Only pressure if real yields also push higher
+    } else if (lowerRealYield && !higherRealYield) {
+      hasSupport = true;
+      hasPressure = false;
+    } else if (higherRealYield && !geoStress) {
+      hasPressure = true;
+      hasSupport = false;
     }
   } else if (isCrudeStake) {
     const sanctionsReliefOrGlut =
@@ -592,24 +612,34 @@ function classifyStakeCellForce(
       hasSupport = true; // Lower crude/freight eases Pakistan import bill & diesel costs
       hasPressure = false;
     }
+  } else if (isCryptoStake) {
+    const cryptoHeadwind = /\b(etf outflow|redemptions?|hack|exploit|depeg|insolvency|enforcement|withdrawal halt|liquidation)\b/i.test(eventText);
+    const cryptoTailwind = /\b(etf inflow|custody approval|spot etf approv|institutional allocation|rate cut|liquidity facility)\b/i.test(eventText);
+    if (cryptoHeadwind && !cryptoTailwind) {
+      hasPressure = true;
+      hasSupport = false;
+    } else if (cryptoTailwind && !cryptoHeadwind) {
+      hasSupport = true;
+      hasPressure = false;
+    }
   }
 
   let force: CellForceDirection;
   let mechanismLabel: string;
   if (hasPressure && hasSupport) {
     force = 'two_sided';
-    mechanismLabel = `Mixed channels (${(headwindHits[0] ?? 'pressure').slice(0, 18)} vs ${(tailwindHits[0] ?? 'support').slice(0, 18)})`;
+    mechanismLabel = `Mixed channels (${(effectiveHeadwindHits[0] ?? 'pressure').slice(0, 18)} vs ${(tailwindHits[0] ?? 'support').slice(0, 18)})`;
   } else if (hasPressure) {
     force = 'pressure';
     mechanismLabel =
       archDirectHit || matchedTerms.length > 0
-        ? `Direct pressure (${(matchedTerms[0] ?? headwindHits[0] ?? 'macro').slice(0, 24)})`
+        ? `Direct pressure (${(matchedTerms[0] ?? effectiveHeadwindHits[0] ?? 'macro').slice(0, 24)})`
         : 'Indirect cross-asset pressure';
   } else if (hasSupport) {
     force = 'supportive';
     mechanismLabel =
       archDirectHit || matchedTerms.length > 0
-        ? `Supportive / upward (${(matchedTerms[0] ?? tailwindHits[0] ?? 'macro').slice(0, 24)})`
+        ? `Supportive / upward (${(matchedTerms[0] ?? tailwindHits[0] ?? 'relief').slice(0, 24)})`
         : 'Indirect stabilizing spillover';
   } else {
     // Unpolarized match: NEVER default to 'two_sided' when neither pressure nor support is evidenced
