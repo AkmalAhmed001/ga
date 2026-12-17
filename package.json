@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/intelligence/engine.test.ts src/intelligence/feeds.test.ts src/intelligence/v2.test.ts src/intelligence/ga-regression.test.ts src/intelligence/attention-worthy.test.ts src/intelligence/real-world-validation.test.ts src/intelligence/archetypeEngine.test.ts src/intelligence/compoundAnalysis.test.ts src/intelligence/institutionalIntegrity.test.ts src/intelligence/auditFixes.test.ts src/server/hardening.test.ts src/intelligence/analyticalQuality.test.ts src/intelligence/dossierExport.test.ts",
+    "test": "tsx --test src/intelligence/engine.test.ts src/intelligence/feeds.test.ts src/intelligence/v2.test.ts src/intelligence/ga-regression.test.ts src/intelligence/attention-worthy.test.ts src/intelligence/real-world-validation.test.ts src/intelligence/archetypeEngine.test.ts src/intelligence/compoundAnalysis.test.ts src/intelligence/institutionalIntegrity.test.ts src/intelligence/auditFixes.test.ts src/server/hardening.test.ts src/server/tokenHashing.test.ts src/intelligence/analyticalQuality.test.ts src/intelligence/dossierExport.test.ts",
     "replay": "tsx scripts/replay.ts",
     "audit:daily": "tsx scripts/daily-audit.ts",
     "check:feeds": "tsx scripts/check-feeds.ts"
