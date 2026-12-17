@@ -38,5 +38,18 @@ jobs:
       - name: Run deterministic offline replay
         run: npm run replay
 
+      - name: Check shell scripts (LF endings and syntax)
+        run: |
+          for f in scripts/*.sh; do
+            if grep -q $'\r' "$f"; then echo "::error file=$f::CRLF line endings break bash scripts on Linux"; exit 1; fi
+            bash -n "$f"
+          done
+
+      - name: Validate docker compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          DOMAIN=ci.example.com docker compose --profile tls config --quiet
+
       - name: Build production Docker image
         run: docker build --tag guardian-angel:ci .

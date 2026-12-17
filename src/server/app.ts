@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import express, { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import {
   deriveMarketRegimeSnapshot,
   evaluateDistributionPolicy,
