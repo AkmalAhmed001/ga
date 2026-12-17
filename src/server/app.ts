@@ -206,6 +206,19 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
         message: { error: 'Sweep rate limit exceeded; please wait before triggering another sweep.' },
       })
     );
+    // Credential-guessing lockout: only failed attempts (status >= 400) count toward the limit,
+    // so legitimate logins are never blocked, but guessing a token or the admin secret is capped per IP.
+    app.use(
+      ['/api/auth/user-login', '/api/auth/verify'],
+      rateLimit({
+        windowMs: 15 * 60_000,
+        limit: 10,
+        skipSuccessfulRequests: true,
+        standardHeaders: 'draft-7',
+        legacyHeaders: false,
+        message: { error: 'Too many failed authentication attempts; please try again later.' },
+      })
+    );
   }
 
   // Single unified auth middlewares
