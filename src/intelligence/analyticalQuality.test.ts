@@ -11,6 +11,8 @@ import {
   evaluateDistributionPolicy,
   hasDigitalAssetMarketStructureContext,
   hasFinanceMacroRelevance,
+  inferEventCoordinates,
+  inferSystemicBlindSpotMechanism,
   scorePersonalRelevance,
 } from './engine.ts';
 import { analyzeRipples } from './rippleAnalysis.ts';
@@ -1424,5 +1426,28 @@ test('Audit Target 4: Historical Dec 4 archive carries explicit temporalContext 
     wpDec16.events.some((col) => col.accessionCode === 'GA-20261216-LIVE01'),
     'Live Dec 16 event should populate Whole-Picture matrix'
   );
+});
+
+test('Google-FTC antitrust settlement never triggers systemic financial settlement blind spot', () => {
+  const ftcSettlement = makeEvent({
+    id: 'evt-ftc-google',
+    accessionCode: 'GA-20261216-BREII2',
+    headline: 'Google reaches FTC antitrust settlement over privacy practices and market stress claims',
+    domain: IntelligenceDomain.FINANCIAL_MARKETS,
+    region: 'US',
+    keywords: ['google', 'ftc', 'settlement', 'antitrust'],
+    globalSignificance: 92,
+    verificationLevel: VerificationLevel.CORROBORATED,
+    sections: makeSections(
+      'Google agreed to an FTC antitrust settlement resolving regulatory privacy litigation.',
+      'Google reaches FTC antitrust settlement over privacy practices and market stress claims'
+    ),
+  });
+
+  const coords = inferEventCoordinates(ftcSettlement);
+  assert.equal(coords.crossDomainContagion, false, 'Legal/FTC settlement must not trigger crossDomainContagion');
+
+  const mech = inferSystemicBlindSpotMechanism(ftcSettlement);
+  assert.equal(mech, null, 'Legal/FTC settlement must not select Systemic clearing & counterparty liquidity channel');
 });
 

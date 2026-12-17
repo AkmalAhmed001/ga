@@ -44,7 +44,7 @@ export interface StorylineThread {
 }
 
 const CORE_ENTITY_REGEX =
-  /\b(nvidia|nvda|tsmc|asml|broadcom|microsoft|amazon|alphabet|jpmorgan|lockheed|rtx|federal reserve|fomc|ecb|bank of japan|boj|bank of england|boe|pboc|imf|sbp|ogra|cpec|opec\+?|hormuz|bab el-mandeb|red sea|iran|russia|venezuela|north korea|belarus|myanmar|sudan|syria|israel|gaza|yemen|houthi|taiwan|ukraine|china|pakistan|india|bitcoin|ethereum|copper|gold)\b/gi;
+  /\b(nvidia|nvda|tsmc|asml|broadcom|microsoft|msft|apple|aapl|amazon|amzn|alphabet|googl|meta|tesla|tsla|amd|intel|intc|qualcomm|qcom|jpmorgan|jpm|lockheed|rtx|federal reserve|fomc|ecb|eurozone|bank of japan|boj|bank of england|boe|pboc|imf|sbp|ogra|cpec|opec\+?|hormuz|bab el-mandeb|red sea|iran|russia|venezuela|north korea|belarus|myanmar|sudan|syria|israel|gaza|yemen|houthi|taiwan|ukraine|china|pakistan|india|saudi|uae|qatar|bitcoin|btc|ethereum|eth|solana|sol|copper|gold|brent|wti|crude|silver|treasury|us10y|dxy)\b/gi;
 
 const STAGE_ORDER: Record<StorylineStage, number> = {
   early_signal_or_rumor: 1,

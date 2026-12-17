@@ -334,3 +334,49 @@ test('Market-realism audit fixes: word boundaries, 2x2 Stagflation trap, vol-nor
   });
   assert.equal(oneSidedHonest.passed, true);
 });
+
+test('Yield anticipation & reversal detection works in bps on US10Y moves', () => {
+  const fedEvt = makeEvent({
+    id: 'evt-us10y-rev',
+    accessionCode: 'GA-20261217-Y1',
+    timestamp: '2026-12-17T09:00:00.000Z',
+    headline: 'Federal Reserve delivers hawkish FOMC statement on inflation persistence',
+    keywords: ['fed', 'fomc', 'hawkish'],
+  });
+  const mkt: MarketContextSnapshot = {
+    updatedAt: '2026-12-17T10:00:00.000Z',
+    equities: [
+      {
+        symbol: 'US10Y',
+        name: 'US 10Y Treasury Yield',
+        priceUsd: 4.5,
+        change24hPct: -1.6,
+        change3dPct: 4.0, // +18.0 bps over 3 days (>= 1.4 * 7 * sqrt(3) ≈ 16.97 bps)
+        changeBps: -7.2, // reverses -7.2 bps today (>= 0.7 * 7 = 4.9 bps)
+        source: 'Yahoo',
+      },
+      {
+        symbol: 'DXY',
+        name: 'US Dollar Index',
+        priceUsd: 105.2,
+        change24hPct: 0.1,
+        change3dPct: 0.2,
+        source: 'Yahoo',
+      },
+    ],
+    commodities: [],
+    fx: [],
+    crypto: [],
+    sentiment: null,
+    providerStatus: {
+      fx: 'Live',
+      crypto: 'Live',
+      equities: 'Live',
+      commodities: 'Live',
+      sentiment: 'Live',
+    },
+  };
+  const conf = evaluateMarketConfirmation(fedEvt, mkt);
+  assert.equal(conf.anticipationFlag, 'sell_the_fact_reversal');
+  assert.ok(conf.note.includes('Pre-event rate drift check: US10Y'));
+});

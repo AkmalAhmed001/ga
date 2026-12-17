@@ -196,8 +196,9 @@ function inferHeadlineTone(text: string): MarketConfirmationResult['expectedTone
   const riskOffPhrases = [
     'hawkish', 'rate hike', 'interest rate increase', 'higher for longer', 'tighten',
     'tightening', 'export control', 'export controls', 'sanction', 'sanctions', 'tariff',
-    'tariffs', 'ban', 'banned', 'blockade', 'war risk', 'escalation', 'default', 'selloff',
-    'stress', 'downgrade', 'warning', 'misses estimates', 'recession', 'shutdown',
+    'tariffs', 'tariff hike', 'retaliatory tariff', 'ban', 'banned', 'blockade', 'war risk',
+    'escalation', 'default', 'selloff', 'stress', 'downgrade', 'warning', 'misses estimates',
+    'guidance cut', 'margin compression', 'recession', 'shutdown',
   ];
   const supplyTightPhrases = [
     'hormuz', 'bab el-mandeb', 'opec cut', 'output cut', 'mine closure', 'outage',
@@ -205,8 +206,9 @@ function inferHeadlineTone(text: string): MarketConfirmationResult['expectedTone
   ];
   const riskOnPhrases = [
     'rate cut', 'dovish', 'stimulus', 'waiver', 'exemption', 'removes from sanctions',
-    'removes sanctions', 'lifted sanctions', 'delay tariff', 'tariff reversal',
-    'liquidity facility', 'approval', 'beats estimates', 'easing', 'de-escalation', 'ceasefire',
+    'removes sanctions', 'lifted sanctions', 'delay tariff', 'tariff reversal', 'tariff pause',
+    'trade deal', 'liquidity facility', 'approval', 'beats estimates', 'guidance raise',
+    'easing', 'de-escalation', 'ceasefire',
   ];
 
   const riskOffHits = riskOffPhrases.filter((p) => hasWordPhrase(text, p)).length;
@@ -292,8 +294,32 @@ function detectAnticipation(
   surpriseContext: SurpriseContext
 ): { flag: AnticipationFlag; noteSuffix: string } {
   for (const q of freshQuotes) {
-    if (q.isYield || q.change3dPct === null || q.changePct === null) continue;
+    if (q.change3dPct === null) continue;
     const sigma1d = ASSET_TYPICAL_1D_SIGMA[q.symbol] ?? 1.2;
+
+    if (q.isYield) {
+      if (q.changeBps === null || !Number.isFinite(q.price) || q.price <= 0) continue;
+      // Convert 3-day % yield move into approximate 3-day basis-point move
+      const change3dBps = q.price * q.change3dPct;
+      const abs3dSigma = Math.abs(change3dBps) / (sigma1d * Math.sqrt(3));
+      const abs1dSigma = Math.abs(q.changeBps) / sigma1d;
+
+      if (abs3dSigma >= 1.4 && abs1dSigma >= 0.7 && Math.sign(change3dBps) !== Math.sign(q.changeBps)) {
+        return {
+          flag: 'sell_the_fact_reversal',
+          noteSuffix: ` Pre-event rate drift check: ${q.symbol} moved ${change3dBps >= 0 ? '+' : ''}${change3dBps.toFixed(1)}bps over prior 3 sessions before reversing ${q.changeBps >= 0 ? '+' : ''}${q.changeBps.toFixed(1)}bps today (possible positioning unwind).`,
+        };
+      }
+      if (abs3dSigma >= 1.4 && abs1dSigma <= 0.8) {
+        return {
+          flag: 'priced_in_runup',
+          noteSuffix: ` Pre-event rate drift check: ${q.symbol} already moved ${change3dBps >= 0 ? '+' : ''}${change3dBps.toFixed(1)}bps over prior 3 sessions — rate catalyst appears partially anticipated.`,
+        };
+      }
+      continue;
+    }
+
+    if (q.changePct === null) continue;
     const abs3dSigma = Math.abs(q.change3dPct) / (sigma1d * Math.sqrt(3));
     const abs1dSigma = Math.abs(q.changePct) / sigma1d;
 

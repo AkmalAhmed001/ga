@@ -324,7 +324,7 @@ export function detectMacroCompositeState(events: CentralPoolEvent[]): MacroComp
       dovishPolicyIds.push(ev.accessionCode);
     }
     if (
-      /\b(bank failure|credit stress|default wave|deposit run|cre losses|sovereign stress|turmoil|liquidity crunch|chapter 11|systemic credit)\b/i.test(t)
+      /\b(bank failure|credit stress|default wave|deposit run|cre losses|sovereign stress|turmoil|liquidity crunch|chapter 11|systemic credit|margin call|forced liquidation|spread widening|high-yield stress|sovereign downgrade)\b/i.test(t)
     ) {
       creditStressIds.push(ev.accessionCode);
     }
@@ -1156,13 +1156,16 @@ export function buildPortfolioWholePicture(params: {
 
   // Strict provenance-verified domino chains (#3): NEVER blindly pair eventColumns.slice(0, 2)
   // and NEVER promote low-confidence (< 0.45) static graph traversals into Domino cards.
-  const matchedRipple = distribution.rippleAlerts.find(
+  // Surface up to 3 distinct (targetStake, sourceEvent) domino paths across the user's portfolio.
+  const matchedRipples = distribution.rippleAlerts.filter(
     (r) =>
       r.confidence >= 0.45 &&
       ((r.sourceAccession && activeAccessionSet.has(r.sourceAccession)) ||
         (r.sourceEventId && selectedEvents.some((e) => e.id === r.sourceEventId)))
   );
-  if (matchedRipple) {
+  const seenDominoKeys = new Set<string>();
+  for (const matchedRipple of matchedRipples) {
+    if (seenDominoKeys.size >= 3) break;
     const srcEvent = selectedEvents.find(
       (e) =>
         (matchedRipple.sourceAccession && e.accessionCode === matchedRipple.sourceAccession) ||
@@ -1175,6 +1178,10 @@ export function buildPortfolioWholePicture(params: {
     );
 
     if (srcEvent && targetRow) {
+      const dominoKey = `${targetRow.slot}:${srcEvent.accessionCode}`;
+      if (seenDominoKeys.has(dominoKey)) continue;
+      seenDominoKeys.add(dominoKey);
+
       const srcMs = new Date(srcEvent.timestamp).getTime();
       const corroboratedFollowOn = selectedEvents.find(
         (e) =>
@@ -1291,10 +1298,26 @@ export function buildPortfolioWholePicture(params: {
       ? ` ${independentEvents.length} event${independentEvents.length === 1 ? '' : 's'} preserved as independent (no manufactured causal link).`
       : '';
 
+  const riskStakes = matrixRows
+    .filter((r) => r.pressureCount > 0 || r.netPattern === 'regime_trap')
+    .map((r) => `Stake 0${r.slot} (${r.focusTitle}: ${r.pressureCount} pressure)`);
+  const opportunityStakes = matrixRows
+    .filter((r) => r.supportiveCount > 0 || r.twoSidedCount > 0)
+    .map((r) => `Stake 0${r.slot} (${r.focusTitle}: ${r.supportiveCount + r.twoSidedCount} supportive/two-sided)`);
+  const personalOverviewParts: string[] = [];
+  if (riskStakes.length > 0) {
+    personalOverviewParts.push(`Risk/headwind channels on ${riskStakes.join(', ')}.`);
+  }
+  if (opportunityStakes.length > 0) {
+    personalOverviewParts.push(`Supportive/tailwind channels on ${opportunityStakes.join(', ')}.`);
+  }
+  const personalOverviewSnippet =
+    personalOverviewParts.length > 0 ? ` ${personalOverviewParts.join(' ')}` : '';
+
   const executiveWholePicture =
     eventColumns.length === 0
       ? `Quiet cycle for ${profile.shortLabel ?? profile.displayName ?? profile.id}: zero active events crossed dispatch thresholds under ${regimeNote}.`
-      : `Across ${eventColumns.length} active development${eventColumns.length === 1 ? '' : 's'} for ${profile.shortLabel ?? profile.id} under ${regimeNote}: ${interactions.filter((i) => i.kind === 'reinforcing').length} reinforcing convergence(s), ${interactions.filter((i) => i.kind === 'offsetting').length} offsetting tension(s), and ${interactions.filter((i) => i.kind === 'domino').length} domino path(s).${independentSnippet} Primary tape check (≥1.25σ, separate from significance): ${confirmedCount} confirmed, ${divergentCount} divergent, ${flatCount} muted/flat.${prePricedSnippet}${compositeSnippet}`;
+      : `Across ${eventColumns.length} active development${eventColumns.length === 1 ? '' : 's'} for ${profile.shortLabel ?? profile.id} under ${regimeNote}: ${interactions.filter((i) => i.kind === 'reinforcing').length} reinforcing convergence(s), ${interactions.filter((i) => i.kind === 'offsetting').length} offsetting tension(s), and ${interactions.filter((i) => i.kind === 'domino').length} domino path(s).${independentSnippet}${personalOverviewSnippet} Primary tape check (≥1.25σ, separate from significance): ${confirmedCount} confirmed, ${divergentCount} divergent, ${flatCount} muted/flat.${prePricedSnippet}${compositeSnippet}`;
 
   const totalStab = matrixRows.reduce((s, r) => s + r.stabilizingFactors.length, 0);
   const totalPress = matrixRows.reduce((s, r) => s + r.pressureFactors.length, 0);

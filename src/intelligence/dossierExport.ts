@@ -129,6 +129,17 @@ export function exportBriefingToMarkdown(
     lines.push(``);
   }
 
+  if (
+    sec.implications.positive.length === 0 &&
+    sec.implications.negative.length === 0 &&
+    !sec.implications.neutralSummary
+  ) {
+    lines.push(
+      `Direct Verified Wire record — no AI-generated two-sided market implications synthesized; evaluate primary factual release and live cross-asset tape directly.`
+    );
+    lines.push(``);
+  }
+
   lines.push(
     `### 06. Historical Precedents & Analogues`,
     sec.historicalContext || 'Historical market baseline precedent.',

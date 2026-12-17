@@ -356,6 +356,20 @@ export function getCleanEventRegion(region: string): string {
     .trim();
 }
 
+function hasFinancialSettlementSignal(text: string): boolean {
+  if (
+    /\b(clearing|clearinghouse|central counterpart(?:y|ies)|interbank|banking|repo|collateral|haircut|systemically important|default|dtcc|fedwire|swift|t\+1|stablecoin settlement)\b/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+  if (!/\bsettlement\b/i.test(text)) return false;
+  return !/\b(antitrust|ftc|doj|federal trade commission|lawsuit|litigation|class[- ]action|court|judge|monopoly|privacy|consent decree)\b/i.test(
+    text
+  );
+}
+
 /**
  * Computes universal, user-agnostic event coordinates for the Central Bible:
  * canonical domain tag, event class, cross-domain contagion flag, and tracked entities.
@@ -408,11 +422,11 @@ export function inferEventCoordinates(
 
   // Contagion triggers when an event spans macro/energy/shipping/sanctions/sovereign liquidity
   const contagionSignals = [
-    /\b(shipping|maritime|strait|bab el-mandeb|oil|crude|energy corridor|diesel)\b/i,
-    /\b(central bank|federal reserve|ecb|boj|sbp|imf|sovereign(?:\s+(?:debt|bond|auction|spread|default))?|liquidity|carry)\b/i,
-    /\b(sanctions|tariff|export control|semiconductor|supply chain)\b/i,
-    /\b(settlement|clearing|clearinghouse|central counterpart(?:y|ies)|interbank|banking|repo|collateral|haircut|systemically important|default)\b/i,
-  ].filter((rx) => rx.test(corpus)).length;
+    /\b(shipping|maritime|strait|bab el-mandeb|oil|crude|energy corridor|diesel)\b/i.test(corpus),
+    /\b(central bank|federal reserve|ecb|boj|sbp|imf|sovereign(?:\s+(?:debt|bond|auction|spread|default))?|liquidity|carry)\b/i.test(corpus),
+    /\b(sanctions|tariff|export control|semiconductor|supply chain)\b/i.test(corpus),
+    hasFinancialSettlementSignal(corpus),
+  ].filter(Boolean).length;
 
   const crossDomainContagion =
     contagionSignals >= 2 || (event.globalSignificance >= 85 && contagionSignals >= 1);
@@ -1526,9 +1540,10 @@ export function inferSystemicBlindSpotMechanism(
   }
 
   if (
-    /\b(clearing|clearinghouse|settlement|central counterpart(?:y|ies)|interbank|bank run|insolvency|sovereign (?:default|debt|bond|auction|spread)|treasury auction|imf|reserve|repo)\b/.test(
+    (/\b(clearing|clearinghouse|central counterpart(?:y|ies)|interbank|bank run|insolvency|sovereign (?:default|debt|bond|auction|spread)|treasury auction|imf|reserve|repo)\b/.test(
       corpus
-    ) &&
+    ) ||
+      hasFinancialSettlementSignal(corpus)) &&
     /\b(liquidity|stress|strain|squeeze|default|crisis|freeze|contagion|margin|collateral|haircut|systemic|tail)\b/.test(
       corpus
     )
@@ -1555,7 +1570,6 @@ export function hasProfileSystemicBridge(
     event.region,
     ...(event.keywords ?? []),
     event.sections?.event ?? '',
-    blindSpotMechanism,
   ]
     .join(' ')
     .toLowerCase();
@@ -2713,11 +2727,14 @@ function buildBroadMarketsCryptoMechanism(
   if (/\b(boj|bank of japan|jgb|ecb|eurozone|yen|carry)\b/.test(rawTextLower)) {
     return `Evaluated for global capital-market liquidity (structurally plausible channel; actual institutional repatriation and downstream asset impact remain unconfirmed pending JGB–UST FX-hedged spread and custody/TIC flow data): central-bank balance-sheet shifts and sticky services inflation can alter yen-funded carry economics, cross-currency basis spreads, sovereign bond yields, equity discount rates, and digital-asset/crypto liquidity elasticity. ${tapeNote}`;
   }
-  if (/\b(clearing|clearinghouse|settlement|repo|collateral|haircut|sovereign (?:debt|bond|auction|default))\b/.test(rawTextLower)) {
+  if (/\b(clearing|clearinghouse|repo|collateral|haircut|sovereign (?:debt|bond|auction|default))\b/.test(rawTextLower) || hasFinancialSettlementSignal(rawTextLower)) {
     return `Evaluated for global capital-market liquidity: sovereign debt auction stress and clearinghouse repo collateral haircuts can widen dollar funding spreads, tighten institutional margin capacity, and pressure cross-asset equity and digital-asset liquidity. ${tapeNote}`;
   }
-  if (/\b(strait of hormuz|hormuz|persian gulf|tanker|war-risk|brent|wti|crude|shipping insurance)\b/.test(rawTextLower)) {
+  if (/\b(strait of hormuz|hormuz|persian gulf|bab el-mandeb|red sea|tanker|war-risk|shipping insurance)\b/.test(rawTextLower)) {
     return `Evaluated for global capital-market liquidity: maritime chokepoint and marine war-risk underwriting friction feed through energy and freight inflation expectations into sovereign bond yields, USD funding conditions, and risk-asset/crypto liquidity. ${tapeNote}`;
+  }
+  if (/\b(brent|wti|crude|opec|oil exports?|oil production)\b/.test(rawTextLower)) {
+    return `Evaluated for global capital-market liquidity: crude supply-demand shifts feed through energy inflation expectations into sovereign bond yields, USD funding conditions, and cross-asset risk appetite. ${tapeNote}`;
   }
   if (/\b(semiconductor|export control|export restriction|tsmc|nvidia|chips|deepseek|qwen|china ai)\b/.test(rawTextLower)) {
     return `Evaluated for global markets and digital-asset liquidity: cross-border semiconductor controls and AI hardware shifts alter tech equity earnings multiples, global capex allocation, and institutional risk appetite across Nasdaq-linked equities and crypto liquidity. ${tapeNote}`;

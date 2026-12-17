@@ -44,6 +44,16 @@ const NAMED_ENTITIES: Record<string, string> = {
   lsquo: '‘',
   rdquo: '”',
   ldquo: '“',
+  hellip: '…',
+  euro: '€',
+  pound: '£',
+  yen: '¥',
+  bull: '•',
+  middot: '·',
+  deg: '°',
+  plusmn: '±',
+  times: '×',
+  permil: '‰',
 };
 
 export function decodeHtmlEntities(input: string): string {

@@ -126,17 +126,18 @@ function classifyDispatchOutcomes(
 function findMatchedPriority(
   event: any,
   profile: UserProfile,
-  matchedStakes: string[]
+  matchedStakes: string[] | null | undefined
 ): UserPriority | null {
-  for (const stake of matchedStakes) {
+  for (const stake of matchedStakes ?? []) {
     const slotMatch = stake.match(/P0(\d)/);
     if (slotMatch) {
       const slot = parseInt(slotMatch[1]) as 1 | 2 | 3;
       return profile.priorities.find(p => p.slot === slot) ?? null;
     }
   }
+  const eventKeywords = event?.keywords ?? [];
   for (const priority of profile.priorities) {
-    if (priority.keywords.some(kw => event.keywords.includes(kw))) {
+    if (priority.keywords.some(kw => eventKeywords.includes(kw))) {
       return priority;
     }
   }
@@ -158,15 +159,16 @@ function computeMarketMove(
   const assetSymbols = mapPriorityToAssets(priority.keywords);
   if (assetSymbols.length === 0) return 0;
 
-  const dispatchTime = event.timestamp;
-  const windowEnd = new Date(dispatchTime).getTime() + 6 * 60 * 60 * 1000;
+  const eventMs = new Date(event.timestamp).getTime();
+  if (!Number.isFinite(eventMs)) return 0;
+  const windowEnd = eventMs + 6 * 60 * 60 * 1000;
 
   let maxMove = 0;
 
   for (const snapshot of marketHistory) {
     if (!snapshot.updatedAt) continue;
     const snapTime = new Date(snapshot.updatedAt).getTime();
-    if (snapTime < new Date(dispatchTime).getTime() || snapTime > windowEnd) continue;
+    if (!Number.isFinite(snapTime) || snapTime < eventMs || snapTime > windowEnd) continue;
 
     for (const symbol of assetSymbols) {
       const move = getAssetMove(snapshot, symbol);
