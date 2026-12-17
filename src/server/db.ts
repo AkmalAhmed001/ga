@@ -8,6 +8,7 @@ import {
   DecisionAuditRecord,
   DeliveryLane,
   DispatchTrack,
+  EconomicEventLink,
   IntelligenceDomain,
   MaterialUpdate,
   NotifierDeliveryReceipt,
@@ -35,6 +36,7 @@ export function isValidIanaTimeZone(tz: string): boolean {
 }
 import { SEED_CENTRAL_POOL, SEED_USER_PROFILES } from '../intelligence/seedData';
 import {
+  classifyEventArchetypes,
   EVENT_ARCHETYPES,
   getArchetypePrimaryAssets,
   HistoricalPrecedentRecord,
@@ -494,6 +496,7 @@ export class GuardianAngelDatabase {
       `ALTER TABLE user_dispatches ADD COLUMN cluster_id TEXT;`,
       `ALTER TABLE market_snapshots ADD COLUMN quote_meta_json TEXT;`,
       `ALTER TABLE market_snapshots_archive ADD COLUMN quote_meta_json TEXT;`,
+      `ALTER TABLE canonical_events ADD COLUMN economic_links_json TEXT;`,
     ];
     for (const stmt of alterStatements) {
       try {
@@ -996,8 +999,11 @@ export class GuardianAngelDatabase {
           candidate.clusterId
         ) as Record<string, unknown> | undefined;
 
-        // Secondary headline token similarity check on same calendar day
+        // Secondary headline token similarity check + Entity+Archetype+12h paraphrase clustering
         if (!matchRow) {
+          const sameDayRows = findRecentSameDate.all(candidate.dateKey) as Array<
+            Record<string, unknown>
+          >;
           const candTokens = new Set(
             candidate.headline
               .toLowerCase()
@@ -1006,9 +1012,6 @@ export class GuardianAngelDatabase {
               .filter((w) => w.length >= 4)
           );
           if (candTokens.size >= 3) {
-            const sameDayRows = findRecentSameDate.all(candidate.dateKey) as Array<
-              Record<string, unknown>
-            >;
             for (const row of sameDayRows) {
               const rowTokens = String(row.headline ?? '')
                 .toLowerCase()
@@ -1020,6 +1023,74 @@ export class GuardianAngelDatabase {
               if (overlap / Math.max(rowTokens.length, candTokens.size) >= 0.62) {
                 matchRow = row;
                 break;
+              }
+            }
+          }
+
+          // Tertiary pass: Entity + Top Archetype + 12h window catches wire paraphrases
+          // that use different vocabulary for the exact same economic event.
+          if (!matchRow && sameDayRows.length > 0) {
+            const CANONICAL_ENTITY_PATTERNS: Array<[string, RegExp]> = [
+              ['FED', /\b(federal reserve|fomc|powell|fed)\b/i],
+              ['ECB', /\b(european central bank|ecb|lagarde)\b/i],
+              ['BOJ', /\b(bank of japan|boj|ueda)\b/i],
+              ['BOE', /\b(bank of england|boe|bailey)\b/i],
+              ['SBP', /\b(state bank of pakistan|sbp|pakistan mpc)\b/i],
+              ['OGRA', /\b(ogra|fortnightly petroleum)\b/i],
+              ['IMF', /\b(imf|international monetary fund)\b/i],
+              ['OPEC', /\b(opec\+?|jmmc)\b/i],
+              ['HORMUZ', /\b(strait of hormuz|hormuz)\b/i],
+              ['RED_SEA', /\b(red sea|bab el-mandeb|suez)\b/i],
+              ['NVDA', /\b(nvidia|nvda)\b/i],
+              ['MSFT', /\b(microsoft|msft)\b/i],
+              ['TSMC', /\b(tsmc|taiwan semiconductor)\b/i],
+              ['JPM', /\b(jpmorgan|jpm|jamie dimon)\b/i],
+              ['US_CPI', /\b(us cpi|core cpi|consumer price index)\b/i],
+              ['US_NFP', /\b(nonfarm payroll|non-farm payroll|jobs report)\b/i],
+              ['BTC', /\b(bitcoin|btc)\b/i],
+            ];
+            const extractPrimaryEntity = (text: string): string | null => {
+              for (const [id, rx] of CANONICAL_ENTITY_PATTERNS) {
+                if (rx.test(text)) return id;
+              }
+              return null;
+            };
+            const candEntity = extractPrimaryEntity(
+              `${candidate.headline} ${(candidate.keywords ?? []).join(' ')}`
+            );
+            const candTopArch = classifyEventArchetypes(candidate)[0]?.archetype.code ?? null;
+            const candMs = new Date(candidate.timestamp).getTime();
+
+            if (
+              candEntity &&
+              candTopArch &&
+              candTopArch !== 'UNCLASSIFIED.GENERAL' &&
+              Number.isFinite(candMs)
+            ) {
+              for (const row of sameDayRows) {
+                if (String(row.ui_domain ?? '') !== candidate.domain) continue;
+                const rowMs = new Date(String(row.first_detected_at ?? row.last_updated_at ?? '')).getTime();
+                if (!Number.isFinite(rowMs) || Math.abs(candMs - rowMs) > 12 * 60 * 60 * 1000) {
+                  continue;
+                }
+                const rowHeadline = String(row.headline ?? '');
+                let rowKeywords: string[] = [];
+                try {
+                  rowKeywords = JSON.parse(String(row.keywords_json ?? '[]'));
+                } catch {
+                  rowKeywords = [];
+                }
+                const rowEntity = extractPrimaryEntity(`${rowHeadline} ${rowKeywords.join(' ')}`);
+                if (rowEntity !== candEntity) continue;
+                const rowTopArch =
+                  classifyEventArchetypes({
+                    headline: rowHeadline,
+                    keywords: rowKeywords,
+                  } as CentralPoolEvent)[0]?.archetype.code ?? null;
+                if (rowTopArch === candTopArch) {
+                  matchRow = row;
+                  break;
+                }
               }
             }
           }
@@ -1272,11 +1343,59 @@ export class GuardianAngelDatabase {
         entities: JSON.parse(String(row.entities_json ?? '[]')) as string[],
         sections,
         connectedEventIds: JSON.parse(String(row.connected_ids_json ?? '[]')) as string[],
+        economicLinks: row.economic_links_json
+          ? (JSON.parse(String(row.economic_links_json)) as EconomicEventLink[])
+          : undefined,
         updates: deltasByAccession.get(accessionCode) ?? [],
         origin: (String(row.origin ?? 'live-sweep') === 'archive' ? 'archive' : 'live-sweep'),
         processingTier: String(row.processing_tier ?? 'Direct Verified Wire') as CentralPoolEvent['processingTier'],
         sourceProviderIds: JSON.parse(String(row.source_providers_json ?? '[]')) as string[],
       };
+    });
+  }
+
+  /**
+   * Atomically merges post-ingestion cross-event economic links into `canonical_events`
+   * without mutating `last_updated_at` (preserving point-in-time replay integrity).
+   */
+  public updateCanonicalEventConnections(
+    updates: Array<{
+      eventId: string;
+      connectedEventIds: string[];
+      economicLinks: EconomicEventLink[];
+    }>
+  ): number {
+    if (updates.length === 0) return 0;
+    return this.runInTransaction(() => {
+      const selectExisting = this.db.prepare(
+        `SELECT accession_id, connected_ids_json FROM canonical_events WHERE event_id = ? LIMIT 1`
+      );
+      const updateStmt = this.db.prepare(
+        `UPDATE canonical_events
+         SET connected_ids_json = ?, economic_links_json = ?
+         WHERE accession_id = ?`
+      );
+      let updatedCount = 0;
+      for (const item of updates) {
+        const row = selectExisting.get(item.eventId) as
+          | { accession_id: string; connected_ids_json: string }
+          | undefined;
+        if (!row) continue;
+        let existingIds: string[] = [];
+        try {
+          existingIds = JSON.parse(String(row.connected_ids_json ?? '[]')) as string[];
+        } catch {
+          existingIds = [];
+        }
+        const mergedIds = Array.from(new Set([...existingIds, ...item.connectedEventIds])).slice(0, 12);
+        updateStmt.run(
+          JSON.stringify(mergedIds),
+          JSON.stringify(item.economicLinks.slice(0, 6)),
+          row.accession_id
+        );
+        updatedCount += 1;
+      }
+      return updatedCount;
     });
   }
 
@@ -1951,7 +2070,7 @@ export class GuardianAngelDatabase {
     );
 
     const CRYPTO_ONLY = new Set(['BTC', 'ETH', 'SOL']);
-    const YIELD_KEYS = new Set(['US10Y', 'REAL10Y']);
+    const YIELD_KEYS = new Set(['US10Y', 'REAL10Y', 'US2S10S', 'BREAKEVEN10Y', 'HY_OAS', 'IG_OAS']);
 
     const computeMoves = (baseline: Record<string, number>): Record<string, number> => {
       const moves: Record<string, number> = {};
@@ -2792,10 +2911,10 @@ export class GuardianAngelDatabase {
     latencyMs: number;
     recordedAt?: string;
   }): void {
-    // Approximate published per-1M token USD pricing (Gemini 2.5 Flash vs Pro)
-    const isPro = /pro/i.test(params.model);
-    const inPerM = isPro ? 1.25 : 0.15;
-    const outPerM = isPro ? 10.0 : 0.6;
+    // Approximate published per-1M token USD pricing (Bedrock Nova / Claude vs Gemini)
+    const isDeep = /pro|hydrogen|sonnet|opus|nova-pro/i.test(params.model);
+    const inPerM = isDeep ? 1.25 : 0.15;
+    const outPerM = isDeep ? 10.0 : 0.6;
     const estCost = Number(
       ((params.promptTokens / 1_000_000) * inPerM + (params.outputTokens / 1_000_000) * outPerM).toFixed(6)
     );
@@ -2819,6 +2938,14 @@ export class GuardianAngelDatabase {
         Math.max(0, Math.round(params.latencyMs)),
         params.recordedAt ?? new Date().toISOString()
       );
+  }
+
+  /** Counts LLM calls recorded today (UTC date prefix) so DAILY_LLM_CALL_CAP survives restarts. */
+  public getTodayLlmCallCount(utcDateKey: string = new Date().toISOString().slice(0, 10)): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM llm_usage_ledger WHERE recorded_at LIKE ?`)
+      .get(`${utcDateKey}%`) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
   }
 
   public recordSweepMetrics(params: {

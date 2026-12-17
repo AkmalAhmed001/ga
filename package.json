@@ -13,13 +13,14 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/intelligence/engine.test.ts src/intelligence/feeds.test.ts src/intelligence/v2.test.ts src/intelligence/ga-regression.test.ts src/intelligence/attention-worthy.test.ts src/intelligence/real-world-validation.test.ts src/intelligence/archetypeEngine.test.ts src/intelligence/compoundAnalysis.test.ts src/intelligence/institutionalIntegrity.test.ts src/intelligence/auditFixes.test.ts src/server/hardening.test.ts src/server/tokenHashing.test.ts src/intelligence/analyticalQuality.test.ts src/intelligence/dossierExport.test.ts src/intelligence/globalBenchmarkCorpus.test.ts src/intelligence/advisoryGaps.test.ts src/intelligence/tickerRelevance.test.ts src/server/loginLockout.test.ts",
+    "test": "tsx --test src/intelligence/engine.test.ts src/intelligence/feeds.test.ts src/intelligence/v2.test.ts src/intelligence/ga-regression.test.ts src/intelligence/attention-worthy.test.ts src/intelligence/real-world-validation.test.ts src/intelligence/archetypeEngine.test.ts src/intelligence/compoundAnalysis.test.ts src/intelligence/institutionalIntegrity.test.ts src/intelligence/auditFixes.test.ts src/server/hardening.test.ts src/server/tokenHashing.test.ts src/intelligence/analyticalQuality.test.ts src/intelligence/dossierExport.test.ts src/intelligence/globalBenchmarkCorpus.test.ts src/intelligence/advisoryGaps.test.ts src/intelligence/tickerRelevance.test.ts src/server/loginLockout.test.ts src/intelligence/economicIntelligence.test.ts src/intelligence/phase3AndBedrock.test.ts",
     "replay": "tsx scripts/replay.ts",
     "audit:daily": "tsx scripts/daily-audit.ts",
     "check:feeds": "tsx scripts/check-feeds.ts",
     "benchmark:review": "tsx scripts/benchmark-review.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1192.0",
     "@google/genai": "^3.7.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",

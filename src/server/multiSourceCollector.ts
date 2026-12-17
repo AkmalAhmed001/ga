@@ -45,12 +45,33 @@ import { auditNeutralityAndBias } from '../intelligence/neutralityAuditor';
 import { detectAdvisoryViolations } from '../intelligence/advisoryFilter';
 import { EVENT_ARCHETYPES } from '../intelligence/archetypeEngine';
 import type { PortfolioWholePicture } from '../intelligence/compoundAnalysis';
+import {
+  BedrockConverseExecutor,
+  classifyBedrockError,
+  generateBedrockJson,
+  resolveBedrockConfig,
+  resolveLlmProviderMode,
+} from './bedrockProvider';
 
 export const FETCH_TIMEOUT_MS = 8000;
 export const CIRCUIT_FAILURE_THRESHOLD = 3;
 export const CIRCUIT_OPEN_DURATION_MS = 30 * 60_000; // 30 minutes backoff
 
 const DEFAULT_USER_AGENT = 'GuardianAngelIntelligence/2.0 (+institutional-aggregator)';
+
+/**
+ * SEC EDGAR Fair-Access policy requires a declared application name and contact address
+ * (e.g. "AppName contact@domain.com") to avoid HTTP 403 throttling.
+ */
+export function resolveSecEdgarUserAgent(
+  env: Record<string, string | undefined> = process.env
+): string {
+  const custom = env.SEC_EDGAR_USER_AGENT?.trim();
+  if (custom && custom.toLowerCase() !== 'secret value') {
+    return custom;
+  }
+  return 'GuardianAngelIntelligence/2.0 (ops@guardian-angel.local)';
+}
 
 // Use config-driven feeds
 export const ALLOWLISTED_RSS_FEEDS: FeedProviderSpec[] = ALL_FEEDS.filter(f => f.format === 'rss' || f.format === 'atom')
@@ -62,7 +83,7 @@ export const ALLOWLISTED_RSS_FEEDS: FeedProviderSpec[] = ALL_FEEDS.filter(f => f
     authorityTier: f.authorityTier === 1 ? 'Primary Official' : f.authorityTier === 2 ? 'Institutional Wire' : 'Market Data',
     defaultDomain: mapConfigDomain(f.domain),
     regionHint: f.region,
-    customUserAgent: undefined,
+    customUserAgent: f.id === 'sec-edgar-8k' ? resolveSecEdgarUserAgent() : undefined,
   }));
 
 function mapConfigDomain(domain: string): IntelligenceDomain {
@@ -105,6 +126,8 @@ const YAHOO_EQUITY_INDEX_SYMBOLS = [
   { yahoo: '^VIX', key: 'VIX', name: 'CBOE VIX', isYield: false },
   { yahoo: 'DX-Y.NYB', key: 'DXY', name: 'US Dollar Index (DXY)', isYield: false },
   { yahoo: '^TNX', key: 'US10Y', name: 'US 10Y Treasury Yield (Live)', isYield: true },
+  { yahoo: 'HYG', key: 'HYG', name: 'High Yield Corporate Bond ETF (HYG)', isYield: false },
+  { yahoo: 'LQD', key: 'LQD', name: 'Investment Grade Corporate Bond ETF (LQD)', isYield: false },
 ] as const;
 
 const YAHOO_FX_SYMBOLS = [
@@ -119,11 +142,16 @@ const YAHOO_COMMODITY_SYMBOLS = [
   { yahoo: 'BZ=F', key: 'BRENT', name: 'Brent Crude', unit: 'bbl' },
   { yahoo: 'CL=F', key: 'WTI', name: 'WTI Crude', unit: 'bbl' },
   { yahoo: 'HG=F', key: 'COPPER', name: 'Copper', unit: 'lb' },
+  { yahoo: 'NG=F', key: 'NATGAS', name: 'Henry Hub Natural Gas', unit: 'mmbtu' },
 ] as const;
 
 const FRED_YIELD_SERIES = [
   { seriesId: 'DFII10', key: 'REAL10Y', name: 'US 10Y TIPS Real Yield' },
   { seriesId: 'DGS10', key: 'US10Y_FRED_FALLBACK', name: 'US 10Y Treasury Yield (FRED Close)' },
+  { seriesId: 'T10Y2Y', key: 'US2S10S', name: 'US 10Y-2Y Treasury Curve Slope (FRED)' },
+  { seriesId: 'T10YIE', key: 'BREAKEVEN10Y', name: 'US 10Y Breakeven Inflation (FRED)' },
+  { seriesId: 'BAMLH0A0HYM2', key: 'HY_OAS', name: 'ICE BofA US High Yield OAS (FRED)' },
+  { seriesId: 'BAMLC0A0CM', key: 'IG_OAS', name: 'ICE BofA US Investment Grade OAS (FRED)' },
 ] as const;
 
 export interface MarketQuoteAuditMeta {
@@ -131,6 +159,7 @@ export interface MarketQuoteAuditMeta {
   prevClose?: number | null;
   change1dPct: number | null;
   change3dPct?: number | null;
+  change3dBps?: number | null;
   change7dPct?: number | null;
   changeBps?: number | null;
   observationDate?: string;
@@ -145,6 +174,7 @@ export function parseYahooChartHistory(rawText: string, isYield = false): {
   regularMarketTime: string | null;
   change1dPct: number | null;
   change3dPct: number | null;
+  change3dBps: number | null;
   change7dPct: number | null;
   changeBps: number | null;
 } | null {
@@ -242,15 +272,17 @@ export function parseYahooChartHistory(rawText: string, isYield = false): {
     if (isYield) {
       const changeBps =
         prev1 !== null ? Number(((price - prev1) * 100).toFixed(1)) : null;
+      const change3dBps =
+        prev1 !== null && prev3Base !== null
+          ? Number(((prev1 - prev3Base) * 100).toFixed(1))
+          : null;
       return {
         price,
         prevClose: prev1,
         regularMarketTime: regularMarketTimeIso,
         change1dPct: null, // Never express yields as misleading relative %
-        change3dPct:
-          prev1 !== null && prev3Base !== null
-            ? Number(((prev1 - prev3Base) * 100).toFixed(1))
-            : null, // prior 3 completed sessions in bps
+        change3dPct: null, // Yields track 3D drift explicitly in change3dBps
+        change3dBps,
         change7dPct: prev7 !== null ? Number(((price - prev7) * 100).toFixed(1)) : null,
         changeBps,
       };
@@ -285,6 +317,7 @@ export function parseYahooChartHistory(rawText: string, isYield = false): {
       regularMarketTime: regularMarketTimeIso,
       change1dPct,
       change3dPct: pctBetween(prev1, prev3Base),
+      change3dBps: null,
       change7dPct: pctBetween(price, prev7),
       changeBps: null,
     };
@@ -379,6 +412,142 @@ export function getGeminiIntegrationStatus(
   };
 }
 
+export function hasConfiguredSynthesisProvider(
+  env: Record<string, string | undefined> = process.env
+): {
+  available: boolean;
+  mode: 'bedrock' | 'gemini' | 'auto';
+  primary: 'bedrock' | 'gemini' | 'none';
+  failover: 'bedrock' | 'gemini' | null;
+  bedrockRegion: string;
+  bedrockStage1Model: string;
+  bedrockStage2Model: string;
+} {
+  const mode = resolveLlmProviderMode(env);
+  const geminiReady = Boolean(resolveGeminiApiKey(env));
+  const bedrockCfg = resolveBedrockConfig(env);
+  const bedrockReady = bedrockCfg.enabled;
+
+  let primary: 'bedrock' | 'gemini' | 'none' = 'none';
+  let failover: 'bedrock' | 'gemini' | null = null;
+
+  if (mode === 'bedrock') {
+    primary = bedrockReady ? 'bedrock' : 'none';
+  } else if (mode === 'gemini') {
+    primary = geminiReady ? 'gemini' : 'none';
+  } else {
+    // auto: prefer Gemini if key exists (with Bedrock failover when configured), else Bedrock
+    if (geminiReady) {
+      primary = 'gemini';
+      failover = bedrockReady ? 'bedrock' : null;
+    } else if (bedrockReady) {
+      primary = 'bedrock';
+    }
+  }
+
+  return {
+    available: primary !== 'none',
+    mode,
+    primary,
+    failover,
+    bedrockRegion: bedrockCfg.region,
+    bedrockStage1Model: bedrockCfg.stage1Model,
+    bedrockStage2Model: bedrockCfg.stage2Model,
+  };
+}
+
+interface StructuredLlmCallResult {
+  rawJson: string;
+  modelName: string;
+  provider: 'bedrock' | 'gemini';
+  promptTokens: number;
+  outputTokens: number;
+  latencyMs: number;
+  failedOverFrom?: 'gemini' | 'bedrock';
+}
+
+async function runStructuredLlmCall(params: {
+  stage: 'stage1' | 'stage2';
+  modelTier: 'fast' | 'deep';
+  systemInstruction: string;
+  prompt: string;
+  geminiSchema: Schema;
+  bedrockSchemaHint: string;
+  env?: Record<string, string | undefined>;
+  bedrockExecutor?: BedrockConverseExecutor;
+}): Promise<StructuredLlmCallResult> {
+  const env = params.env ?? process.env;
+  const routing = hasConfiguredSynthesisProvider(env);
+  const started = Date.now();
+
+  const callGemini = async (): Promise<StructuredLlmCallResult> => {
+    const apiKey = resolveGeminiApiKey(env);
+    if (!apiKey) throw new Error('GEMINI_API_KEY not configured');
+    const ai = new GoogleGenAI({ apiKey });
+    const modelName = getGeminiModel(params.modelTier, env);
+    const response = await ai.models.generateContent({
+      model: modelName,
+      contents: params.prompt,
+      config: {
+        systemInstruction: params.systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: params.geminiSchema,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+    const rawJson = (response.text ?? '').trim();
+    const usageMeta = (response as unknown as {
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+    }).usageMetadata;
+    return {
+      rawJson,
+      modelName,
+      provider: 'gemini',
+      promptTokens: usageMeta?.promptTokenCount ?? Math.ceil(params.prompt.length / 4),
+      outputTokens: usageMeta?.candidatesTokenCount ?? Math.ceil(rawJson.length / 4),
+      latencyMs: Date.now() - started,
+    };
+  };
+
+  const callBedrock = async (): Promise<StructuredLlmCallResult> => {
+    const res = await generateBedrockJson({
+      stage: params.stage,
+      systemInstruction: params.systemInstruction,
+      prompt: params.prompt,
+      schemaHint: params.bedrockSchemaHint,
+      env,
+      executor: params.bedrockExecutor,
+    });
+    return {
+      rawJson: res.text,
+      modelName: res.model,
+      provider: 'bedrock',
+      promptTokens: res.promptTokens,
+      outputTokens: res.outputTokens,
+      latencyMs: res.latencyMs,
+    };
+  };
+
+  if (routing.primary === 'bedrock') {
+    return callBedrock();
+  }
+  if (routing.primary === 'gemini') {
+    try {
+      return await callGemini();
+    } catch (err) {
+      if (routing.failover === 'bedrock') {
+        console.warn(
+          `[LLM_FAILOVER] Gemini ${params.stage} failed (${err instanceof Error ? err.message.slice(0, 100) : String(err)}); failing over to Amazon Bedrock (${routing.bedrockRegion}).`
+        );
+        const fb = await callBedrock();
+        return { ...fb, failedOverFrom: 'gemini' };
+      }
+      throw err;
+    }
+  }
+  throw new Error('No LLM synthesis provider configured (set LLM_PROVIDER=bedrock on AWS or GEMINI_API_KEY)');
+}
+
 export function classifyGeminiApiError(
   err: unknown,
   modelName = getGeminiModel('fast')
@@ -434,6 +603,8 @@ export function classifyGeminiApiError(
   };
 }
 
+const SIGNED_RATE_SYMBOLS = new Set(['US2S10S', 'REAL10Y', 'BREAKEVEN10Y']);
+
 export function extractMarketPricesMap(context: MarketContextSnapshot | null | undefined): Record<string, number> {
   const prices: Record<string, number> = {};
   if (!context) return prices;
@@ -448,8 +619,13 @@ export function extractMarketPricesMap(context: MarketContextSnapshot | null | u
     }
   }
   for (const eq of context.equities ?? []) {
-    if (typeof eq.priceUsd === 'number' && Number.isFinite(eq.priceUsd) && eq.priceUsd > 0) {
-      prices[eq.symbol.toUpperCase()] = eq.priceUsd;
+    const sym = eq.symbol.toUpperCase();
+    if (
+      typeof eq.priceUsd === 'number' &&
+      Number.isFinite(eq.priceUsd) &&
+      (eq.priceUsd > 0 || SIGNED_RATE_SYMBOLS.has(sym))
+    ) {
+      prices[sym] = eq.priceUsd;
     }
   }
   for (const cmd of context.commodities ?? []) {
@@ -470,11 +646,17 @@ export function extractMarketQuoteMetaMap(
   const meta: Record<string, MarketQuoteAuditMeta> = {};
   if (!context) return meta;
   for (const eq of context.equities ?? []) {
-    if (typeof eq.priceUsd === 'number' && Number.isFinite(eq.priceUsd) && eq.priceUsd > 0) {
-      meta[eq.symbol.toUpperCase()] = {
+    const sym = eq.symbol.toUpperCase();
+    if (
+      typeof eq.priceUsd === 'number' &&
+      Number.isFinite(eq.priceUsd) &&
+      (eq.priceUsd > 0 || SIGNED_RATE_SYMBOLS.has(sym))
+    ) {
+      meta[sym] = {
         price: eq.priceUsd,
         change1dPct: eq.change24hPct ?? null,
         change3dPct: eq.change3dPct ?? null,
+        change3dBps: eq.change3dBps ?? null,
         change7dPct: eq.change7dPct ?? null,
         changeBps: eq.changeBps ?? null,
         observationDate: eq.observationDate,
@@ -529,8 +711,11 @@ export function extractPreDrift3dMap(context: MarketContextSnapshot | null | und
     }
   }
   for (const eq of context.equities ?? []) {
-    if (typeof eq.change3dPct === 'number' && Number.isFinite(eq.change3dPct)) {
-      drift[eq.symbol.toUpperCase()] = eq.change3dPct;
+    const val = typeof eq.change3dBps === 'number' && Number.isFinite(eq.change3dBps)
+      ? eq.change3dBps
+      : eq.change3dPct;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      drift[eq.symbol.toUpperCase()] = val;
     }
   }
   for (const cmd of context.commodities ?? []) {
@@ -1166,6 +1351,7 @@ export async function pollMarketContext(
             priceUsd: Number(hist.price.toFixed(spec.isYield ? 3 : 2)),
             change24hPct: hist.change1dPct,
             change3dPct: hist.change3dPct,
+            change3dBps: hist.change3dBps,
             change7dPct: hist.change7dPct,
             changeBps: hist.changeBps,
             isStaleQuote: false,
@@ -1205,7 +1391,12 @@ export async function pollMarketContext(
               name: spec.name,
               priceUsd: Number(val.toFixed(2)),
               change24hPct: null, // Yields are always tracked in bps, never misleading relative %
-              change3dPct: Number.isFinite(prev3Val) ? Number(((val - prev3Val) * 100).toFixed(1)) : null,
+              change3dPct: null,
+              change3dBps: Number.isFinite(prevVal) && Number.isFinite(prev3Val)
+                ? Number(((prevVal - prev3Val) * 100).toFixed(1))
+                : Number.isFinite(prev3Val)
+                  ? Number(((val - prev3Val) * 100).toFixed(1))
+                  : null,
               changeBps: Number.isFinite(prevVal) ? Number(((val - prevVal) * 100).toFixed(1)) : null,
               isStaleQuote: isStale,
               observationDate: obsDate,
@@ -1328,6 +1519,8 @@ export async function synthesizeMultiLensDossierForEvent(params: {
   basketConcentrations: UserBasketConcentration[];
   registry?: Map<string, SourceProviderStatus>;
   analyticalLensBlock?: string;
+  env?: Record<string, string | undefined>;
+  bedrockExecutor?: BedrockConverseExecutor;
   onUsage?: (usage: {
     model: string;
     promptTokens: number;
@@ -1341,7 +1534,17 @@ export async function synthesizeMultiLensDossierForEvent(params: {
   aiStatus: SchedulerRunSummary['aiStatus'];
   errorNote: string | null;
 }> {
-  const { event, clusterContext, marketRegime, basketConcentrations, registry, analyticalLensBlock, onUsage } = params;
+  const {
+    event,
+    clusterContext,
+    marketRegime,
+    basketConcentrations,
+    registry,
+    analyticalLensBlock,
+    env = process.env,
+    bedrockExecutor,
+    onUsage,
+  } = params;
   const provider = registry?.get('gemini-ai');
   const checkedAt = new Date().toISOString();
   const started = Date.now();
@@ -1382,12 +1585,12 @@ export async function synthesizeMultiLensDossierForEvent(params: {
     };
   };
 
-  const ai = createGeminiClient();
-  if (!ai) {
-    recordProviderFailure(provider, 'GEMINI_API_KEY not configured (Settings > Secrets)', checkedAt, 0);
+  const routing = hasConfiguredSynthesisProvider(env);
+  if (!routing.available) {
+    recordProviderFailure(provider, 'No LLM synthesis provider configured (Bedrock / Gemini)', checkedAt, 0);
     return buildFallbackEvent(
       'unavailable',
-      'GEMINI_API_KEY not configured in Settings > Secrets; retained Direct Verified Wire record without canned prose.'
+      'No LLM provider configured (set LLM_PROVIDER=bedrock on AWS or GEMINI_API_KEY); retained Direct Verified Wire record without canned prose.'
     );
   }
 
@@ -1409,37 +1612,33 @@ export async function synthesizeMultiLensDossierForEvent(params: {
     const baseSystemInstruction =
       'You are the Guardian Angel Multi-Lens Intelligence Synthesis Engine. Analyze TODAY\'s specific facts, actors, numbers, and live cross-asset regime. If an analytical lens or precedent block is provided, treat it strictly as a checklist of channels and regime-inversion risks to test — NEVER copy-paste or repeat playbook boilerplate; highlight explicitly where today\'s state confirms or diverges from historical norms. Never fabricate facts and never output buy, sell, short, trim, accumulate, allocate, or hedge instructions.';
     const verificationSummary = event.sections.verification || `Verified via ${event.sources[0]?.publisher ?? 'primary institutional wire'}.`;
+    const bedrockSchemaHint = JSON.stringify(MULTI_LENS_DOSSIER_RESPONSE_SCHEMA);
 
     // Reject-and-regenerate: at most 2 attempts. Raw output is validated BEFORE any processing;
     // advisory drafts are discarded, never scrubbed into stored prose.
     let lastRejection = '';
-    const modelName = getGeminiModel(modelTier);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: attempt === 0 ? prompt : `${prompt}\n\n${STRICT_ZERO_ADVICE_REGENERATION_NOTE}${lastRejection}`,
-        config: {
-          systemInstruction: baseSystemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: MULTI_LENS_DOSSIER_RESPONSE_SCHEMA as unknown as Schema,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-        },
+      const llmRes = await runStructuredLlmCall({
+        stage: 'stage1',
+        modelTier,
+        systemInstruction: baseSystemInstruction,
+        prompt:
+          attempt === 0
+            ? prompt
+            : `${prompt}\n\n${STRICT_ZERO_ADVICE_REGENERATION_NOTE}${lastRejection}`,
+        geminiSchema: MULTI_LENS_DOSSIER_RESPONSE_SCHEMA as unknown as Schema,
+        bedrockSchemaHint,
+        env,
+        bedrockExecutor,
       });
 
-      const rawJson = (response.text ?? '').trim();
+      const { rawJson, modelName, promptTokens, outputTokens, provider: usedProvider } = llmRes;
       if (!rawJson) {
-        throw new Error('Empty JSON payload from Gemini multi-lens synthesis');
+        throw new Error(`Empty JSON payload from ${usedProvider} multi-lens synthesis`);
       }
 
       const parsed = JSON.parse(rawJson) as MultiLensDossier;
       const rawDossierCheck = validateMultiLensDossierCompliance(parsed);
-      const usageMetadata = (response as unknown as {
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-      }).usageMetadata;
-      const promptTokens = usageMetadata?.promptTokenCount ?? 0;
-      const outputTokens = usageMetadata?.candidatesTokenCount ?? 0;
 
       if (rawDossierCheck.advisoryViolations.length > 0) {
         onUsage?.({
@@ -1482,7 +1681,7 @@ export async function synthesizeMultiLensDossierForEvent(params: {
         latencyMs,
       });
       console.log(
-        `[GEMINI_API] stage=multi_lens_dossier model=${modelName} ok=true latencyMs=${latencyMs} accession=${event.accessionCode}`
+        `[${usedProvider === 'bedrock' ? 'BEDROCK_API' : 'GEMINI_API'}] stage=multi_lens_dossier model=${modelName} ok=true latencyMs=${latencyMs} accession=${event.accessionCode}`
       );
       recordProviderSuccess(provider, latencyMs, 1, checkedAt);
 
@@ -1490,7 +1689,9 @@ export async function synthesizeMultiLensDossierForEvent(params: {
         event: {
           ...event,
           processingTier: 'AI-Synthesized',
-          sourceProviderIds: Array.from(new Set([...(event.sourceProviderIds ?? []), 'gemini-ai'])),
+          sourceProviderIds: Array.from(
+            new Set([...(event.sourceProviderIds ?? []), usedProvider === 'bedrock' ? 'bedrock-ai' : 'gemini-ai'])
+          ),
           sections: sanitizedSections,
         },
         aiStatus: 'active',
@@ -1503,8 +1704,30 @@ export async function synthesizeMultiLensDossierForEvent(params: {
       'Multi-lens synthesis contained advisory phrasing after regeneration; rejected and retained Direct Verified Wire record.'
     );
   } catch (err) {
+    if (routing.primary === 'bedrock') {
+      const classified = classifyBedrockError(err);
+      const bedrockModel = `bedrock:${routing.bedrockStage1Model}`;
+      console.warn(`[BEDROCK_API] stage=multi_lens_dossier model=${bedrockModel} ok=false reason=${classified.summary}`);
+      recordProviderFailure(
+        provider,
+        classified.summary,
+        checkedAt,
+        Date.now() - started,
+        classified.isQuota ? 'Quota Limited' : undefined
+      );
+      onUsage?.({
+        model: bedrockModel,
+        promptTokens: 0,
+        outputTokens: 0,
+        accepted: false,
+        rejectionReason: classified.summary,
+        latencyMs: Date.now() - started,
+      });
+      return buildFallbackEvent(classified.isQuota ? 'quota-limited' : 'unavailable', classified.summary);
+    }
+
     const modelTier = event.globalSignificance >= 88 || event.sources.length >= 3 ? 'deep' : 'fast';
-    const modelName = getGeminiModel(modelTier);
+    const modelName = getGeminiModel(modelTier, env);
     const classified = classifyGeminiApiError(err, modelName);
     console.warn(
       `[GEMINI_API] stage=multi_lens_dossier model=${modelName} ok=false reason=${classified.providerError}`
@@ -1819,6 +2042,8 @@ export async function synthesizeTailoredPortfolioBrief(params: {
   empiricalStatsNote?: string;
   priorDispatchTexts?: string[];
   registry?: Map<string, SourceProviderStatus>;
+  env?: Record<string, string | undefined>;
+  bedrockExecutor?: BedrockConverseExecutor;
   onUsage?: (usage: {
     model: string;
     promptTokens: number;
@@ -1828,38 +2053,79 @@ export async function synthesizeTailoredPortfolioBrief(params: {
     latencyMs: number;
   }) => void;
 }): Promise<PortfolioWholePicture> {
-  const { baseline, empiricalStatsNote, priorDispatchTexts = [], registry, onUsage } = params;
+  const {
+    baseline,
+    empiricalStatsNote,
+    priorDispatchTexts = [],
+    registry,
+    env = process.env,
+    bedrockExecutor,
+    onUsage,
+  } = params;
   if (baseline.events.length === 0) return baseline;
 
-  const ai = createGeminiClient();
-  if (!ai) return baseline;
+  const routing = hasConfiguredSynthesisProvider(env);
+  if (!routing.available) return baseline;
 
   const provider = registry?.get('gemini-ai');
   const checkedAt = new Date().toISOString();
   const started = Date.now();
-  const modelName = getGeminiModel('fast');
+  const fallbackModelName =
+    routing.primary === 'bedrock'
+      ? `bedrock:${routing.bedrockStage2Model}`
+      : getGeminiModel('fast', env);
 
   const compactInput = {
     persona: baseline.profileLabel,
     regime: baseline.regimeNote,
+    macroComposite:
+      baseline.macroComposite.code !== 'NONE'
+        ? {
+            code: baseline.macroComposite.code,
+            jurisdiction: baseline.macroComposite.jurisdiction ?? 'GLOBAL',
+            label: baseline.macroComposite.label,
+            isNonCancellingTrap: baseline.macroComposite.isNonCancellingTrap,
+            evidenceAccessions: baseline.macroComposite.evidenceAccessions,
+          }
+        : null,
     stakes: baseline.matrixRows.map((r) => ({
       slot: r.slot,
       title: r.focusTitle,
+      exposureRole: r.exposureSpec.exposureRole,
       tickers: r.exposureSpec.tickers,
       benchmarks: r.exposureSpec.benchmarks,
       horizon: r.exposureSpec.horizon,
       netPattern: r.netPattern,
+    })),
+    sharedFactorStress: (baseline.sharedFactorStress ?? []).slice(0, 4).map((s) => ({
+      factor: s.factor,
+      affectedStakes: s.affectedStakeSlots,
+      triggerAccessions: s.triggerAccessions,
+      regimeAmplifier: s.regimeAmplifier,
+      summary: s.summary,
     })),
     activeEvents: baseline.events.map((e) => ({
       code: e.shortLabel,
       accession: e.accessionCode,
       headline: e.headline,
       releaseType: e.releaseType,
+      releasePhase: e.releasePhase ?? 'unscheduled',
+      economicSurprise: e.economicSurprise?.summary ?? null,
       marketConfirmation: e.marketConfirmation.status,
       attributionConfidence: e.fourAxisAssessment.attribution.level,
       concurrentShocks: e.fourAxisAssessment.attribution.concurrentSameSessionCount,
       priceNote: e.marketConfirmation.note,
       archetypes: e.archetypeCodes,
+    })),
+    connectedEconomicChains: (baseline.connectedEconomicChains ?? []).slice(0, 5).map((l) => ({
+      from: l.sourceAccessionCode,
+      to: l.targetAccessionCode,
+      type: l.linkType,
+      path: l.transmissionPath,
+      lagHours: l.lagHours,
+      confidence: l.confidence,
+      bridgeTerms: l.bridgeTerms,
+      rationale: l.rationale,
     })),
     interactionsDetected: baseline.interactions.map((i) => ({
       kind: i.kind,
@@ -1884,6 +2150,30 @@ export async function synthesizeTailoredPortfolioBrief(params: {
     empiricalStatsNote: empiricalStatsNote || 'Insufficient matured sample size (n<20); do not overfit.',
   };
 
+  const stage2Schema = {
+    type: Type.OBJECT,
+    properties: {
+      executiveWholePicture: { type: Type.STRING },
+      stakeSummaries: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            slot: { type: Type.INTEGER },
+            combinedSummary: { type: Type.STRING },
+            stabilizingFactors: { type: Type.ARRAY, items: { type: Type.STRING } },
+            pressureFactors: { type: Type.ARRAY, items: { type: Type.STRING } },
+            watchpoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: ['slot', 'combinedSummary', 'stabilizingFactors', 'pressureFactors', 'watchpoints'],
+        },
+      },
+    },
+    required: ['executiveWholePicture', 'stakeSummaries'],
+  };
+  const stage2SchemaHint =
+    '{"executiveWholePicture":"string","stakeSummaries":[{"slot":1,"combinedSummary":"string","stabilizingFactors":["string"],"pressureFactors":["string"],"watchpoints":["string"]}]}';
+
   try {
     const promptBody = `Produce a strictly neutral, zero-advice, zero-bias JSON portfolio whole-picture synthesis combining ALL active events jointly for this specific portfolio.
 
@@ -1897,143 +2187,141 @@ Rules:
 Portfolio Snapshot:
 ${JSON.stringify(compactInput)}`;
 
+    const stage2SystemInstruction =
+      'You are the Guardian Angel Stage-2 Portfolio Projection Engine. Output crisp, institutional, strictly factual, two-sided cross-event intelligence tailored to the user stakes. Never output buy, sell, short, long, accumulate, trim, hedge, overweight, underweight, rotate, or price targets.';
+
     // Reject-and-regenerate: advisory drafts are discarded; one stricter retry, then baseline.
     for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await ai.models.generateContent({
-      model: modelName,
-      contents: attempt === 0 ? promptBody : `${promptBody}\n\n${STRICT_ZERO_ADVICE_REGENERATION_NOTE}`,
-      config: {
-        systemInstruction:
-          'You are the Guardian Angel Stage-2 Portfolio Projection Engine. Output crisp, institutional, strictly factual, two-sided cross-event intelligence tailored to the user stakes. Never output buy, sell, short, long, accumulate, trim, hedge, overweight, underweight, rotate, or price targets.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            executiveWholePicture: { type: Type.STRING },
-            stakeSummaries: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  slot: { type: Type.INTEGER },
-                  combinedSummary: { type: Type.STRING },
-                  stabilizingFactors: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  pressureFactors: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  watchpoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-                },
-                required: ['slot', 'combinedSummary', 'stabilizingFactors', 'pressureFactors', 'watchpoints'],
-              },
-            },
-          },
-          required: ['executiveWholePicture', 'stakeSummaries'],
-        } as unknown as Schema,
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
-        },
-      },
-    });
+      const llmRes = await runStructuredLlmCall({
+        stage: 'stage2',
+        modelTier: 'fast',
+        systemInstruction: stage2SystemInstruction,
+        prompt:
+          attempt === 0
+            ? promptBody
+            : `${promptBody}\n\n${STRICT_ZERO_ADVICE_REGENERATION_NOTE}`,
+        geminiSchema: stage2Schema as unknown as Schema,
+        bedrockSchemaHint: stage2SchemaHint,
+        env,
+        bedrockExecutor,
+      });
 
-    const latencyMs = Date.now() - started;
-    const raw = (response.text ?? '').trim();
-    const usageMeta = (response as unknown as {
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-    }).usageMetadata;
-    const promptTokens = usageMeta?.promptTokenCount ?? Math.ceil(promptBody.length / 4);
-    const outputTokens = usageMeta?.candidatesTokenCount ?? Math.ceil(raw.length / 4);
+      const latencyMs = Date.now() - started;
+      const { rawJson: raw, modelName, promptTokens, outputTokens } = llmRes;
 
-    if (!raw) {
-      onUsage?.({ model: modelName, promptTokens, outputTokens: 0, accepted: false, rejectionReason: 'empty_response', latencyMs });
-      return baseline;
-    }
-    const parsed = JSON.parse(raw) as {
-      executiveWholePicture?: string;
-      stakeSummaries?: Array<{
-        slot: number;
-        combinedSummary: string;
-        stabilizingFactors: string[];
-        pressureFactors: string[];
-        watchpoints: string[];
-      }>;
-    };
-
-    if (!parsed.executiveWholePicture || !Array.isArray(parsed.stakeSummaries)) {
-      onUsage?.({ model: modelName, promptTokens, outputTokens, accepted: false, rejectionReason: 'invalid_json_shape', latencyMs });
-      return baseline;
-    }
-
-    const updatedRows = baseline.matrixRows.map((row) => {
-      const match = parsed.stakeSummaries?.find((s) => s.slot === row.slot);
-      if (!match) return row;
-      return {
-        ...row,
-        combinedSummary: String(match.combinedSummary || row.combinedSummary).slice(0, 420),
-        stabilizingFactors:
-          Array.isArray(match.stabilizingFactors) && match.stabilizingFactors.length > 0
-            ? match.stabilizingFactors.slice(0, 3).map((x) => String(x).slice(0, 220))
-            : row.stabilizingFactors,
-        pressureFactors:
-          Array.isArray(match.pressureFactors) && match.pressureFactors.length > 0
-            ? match.pressureFactors.slice(0, 3).map((x) => String(x).slice(0, 220))
-            : row.pressureFactors,
-        watchpoints:
-          Array.isArray(match.watchpoints) && match.watchpoints.length > 0
-            ? match.watchpoints.slice(0, 3).map((x) => String(x).slice(0, 220))
-            : row.watchpoints,
+      if (!raw) {
+        onUsage?.({ model: modelName, promptTokens, outputTokens: 0, accepted: false, rejectionReason: 'empty_response', latencyMs });
+        return baseline;
+      }
+      const parsed = JSON.parse(raw) as {
+        executiveWholePicture?: string;
+        stakeSummaries?: Array<{
+          slot: number;
+          combinedSummary: string;
+          stabilizingFactors: string[];
+          pressureFactors: string[];
+          watchpoints: string[];
+        }>;
       };
-    });
 
-    const totalStab = updatedRows.reduce((s, r) => s + r.stabilizingFactors.length, 0);
-    const totalPress = updatedRows.reduce((s, r) => s + r.pressureFactors.length, 0);
-    const combinedText = [
-      parsed.executiveWholePicture,
-      ...updatedRows.map(
-        (r) => `${r.combinedSummary} ${r.stabilizingFactors.join(' ')} ${r.pressureFactors.join(' ')}`
-      ),
-    ].join(' ');
+      if (!parsed.executiveWholePicture || !Array.isArray(parsed.stakeSummaries)) {
+        onUsage?.({ model: modelName, promptTokens, outputTokens, accepted: false, rejectionReason: 'invalid_json_shape', latencyMs });
+        return baseline;
+      }
 
-    const playbookRefs = [
-      ...EVENT_ARCHETYPES.flatMap((a) => [...a.channelsToTest, ...a.regimeInversionConditions]),
-      ...priorDispatchTexts,
-    ];
-    const factualBackgroundTexts = baseline.events.map((e) => e.headline);
-    const audit = auditNeutralityAndBias({
-      text: combinedText,
-      positiveOrStabilizingCount: totalStab,
-      negativeOrPressureCount: totalPress,
-      // Decision B / Invariant 4: do not force artificial positive/negative symmetry when evidence is one-sided or unpolarized watch.
-      requireTwoSidedBalance: false,
-      referenceTexts: playbookRefs,
-      factualBackgroundTexts,
-      maxOverlapRatio: 0.3,
-    });
+      const updatedRows = baseline.matrixRows.map((row) => {
+        const match = parsed.stakeSummaries?.find((s) => s.slot === row.slot);
+        if (!match) return row;
+        return {
+          ...row,
+          combinedSummary: String(match.combinedSummary || row.combinedSummary).slice(0, 420),
+          stabilizingFactors:
+            Array.isArray(match.stabilizingFactors) && match.stabilizingFactors.length > 0
+              ? match.stabilizingFactors.slice(0, 3).map((x) => String(x).slice(0, 220))
+              : row.stabilizingFactors,
+          pressureFactors:
+            Array.isArray(match.pressureFactors) && match.pressureFactors.length > 0
+              ? match.pressureFactors.slice(0, 3).map((x) => String(x).slice(0, 220))
+              : row.pressureFactors,
+          watchpoints:
+            Array.isArray(match.watchpoints) && match.watchpoints.length > 0
+              ? match.watchpoints.slice(0, 3).map((x) => String(x).slice(0, 220))
+              : row.watchpoints,
+        };
+      });
 
-    // Hard gate: reject any biased, advisory, or copy-paste synthesis and keep deterministic baseline
-    if (!audit.passed) {
-      const reasons = [
-        audit.advisoryViolations.length > 0 ? `advisory:${audit.advisoryViolations.join(',')}` : null,
-        audit.sensationalViolations.length > 0 ? `sensational:${audit.sensationalViolations.join(',')}` : null,
-        audit.symmetryIssues.length > 0 ? 'symmetry' : null,
-        audit.overlapExceeded ? `overlap:${audit.overlapScore}` : null,
-      ].filter(Boolean).join(';');
-      onUsage?.({ model: modelName, promptTokens, outputTokens, accepted: false, rejectionReason: reasons || 'neutrality_gate', latencyMs });
-      if (attempt === 0 && audit.advisoryViolations.length > 0) continue;
-      return baseline;
-    }
+      const totalStab = updatedRows.reduce((s, r) => s + r.stabilizingFactors.length, 0);
+      const totalPress = updatedRows.reduce((s, r) => s + r.pressureFactors.length, 0);
+      const combinedText = [
+        parsed.executiveWholePicture,
+        ...updatedRows.map(
+          (r) => `${r.combinedSummary} ${r.stabilizingFactors.join(' ')} ${r.pressureFactors.join(' ')}`
+        ),
+      ].join(' ');
 
-    onUsage?.({ model: modelName, promptTokens, outputTokens, accepted: true, rejectionReason: null, latencyMs });
-    recordProviderSuccess(provider, latencyMs, 1, checkedAt);
-    return {
-      ...baseline,
-      synthesisMode: 'gemini_stage2_projected',
-      modelUsed: modelName,
-      executiveWholePicture: parsed.executiveWholePicture.slice(0, 520),
-      matrixRows: updatedRows,
-      neutralityAudit: audit,
-    };
+      const playbookRefs = [
+        ...EVENT_ARCHETYPES.flatMap((a) => [...a.channelsToTest, ...a.regimeInversionConditions]),
+        ...priorDispatchTexts,
+      ];
+      const factualBackgroundTexts = baseline.events.map((e) => e.headline);
+      const audit = auditNeutralityAndBias({
+        text: combinedText,
+        positiveOrStabilizingCount: totalStab,
+        negativeOrPressureCount: totalPress,
+        // Decision B / Invariant 4: do not force artificial positive/negative symmetry when evidence is one-sided or unpolarized watch.
+        requireTwoSidedBalance: false,
+        referenceTexts: playbookRefs,
+        factualBackgroundTexts,
+        maxOverlapRatio: 0.3,
+      });
+
+      // Hard gate: reject any biased, advisory, or copy-paste synthesis and keep deterministic baseline
+      if (!audit.passed) {
+        const reasons = [
+          audit.advisoryViolations.length > 0 ? `advisory:${audit.advisoryViolations.join(',')}` : null,
+          audit.sensationalViolations.length > 0 ? `sensational:${audit.sensationalViolations.join(',')}` : null,
+          audit.symmetryIssues.length > 0 ? 'symmetry' : null,
+          audit.overlapExceeded ? `overlap:${audit.overlapScore}` : null,
+        ].filter(Boolean).join(';');
+        onUsage?.({ model: modelName, promptTokens, outputTokens, accepted: false, rejectionReason: reasons || 'neutrality_gate', latencyMs });
+        if (attempt === 0 && audit.advisoryViolations.length > 0) continue;
+        return baseline;
+      }
+
+      onUsage?.({ model: modelName, promptTokens, outputTokens, accepted: true, rejectionReason: null, latencyMs });
+      recordProviderSuccess(provider, latencyMs, 1, checkedAt);
+      return {
+        ...baseline,
+        synthesisMode: 'gemini_stage2_projected',
+        modelUsed: modelName,
+        executiveWholePicture: parsed.executiveWholePicture.slice(0, 520),
+        matrixRows: updatedRows,
+        neutralityAudit: audit,
+      };
     }
     return baseline;
   } catch (err) {
-    const classified = classifyGeminiApiError(err, modelName);
+    if (routing.primary === 'bedrock') {
+      const classified = classifyBedrockError(err);
+      recordProviderFailure(
+        provider,
+        classified.summary,
+        checkedAt,
+        Date.now() - started,
+        classified.isQuota ? 'Quota Limited' : undefined
+      );
+      onUsage?.({
+        model: fallbackModelName,
+        promptTokens: Math.ceil(JSON.stringify(compactInput).length / 4),
+        outputTokens: 0,
+        accepted: false,
+        rejectionReason: classified.summary.slice(0, 120),
+        latencyMs: Date.now() - started,
+      });
+      return baseline;
+    }
+
+    const classified = classifyGeminiApiError(err, fallbackModelName);
     recordProviderFailure(
       provider,
       classified.providerError,
@@ -2042,7 +2330,7 @@ ${JSON.stringify(compactInput)}`;
       classified.overrideStatus
     );
     onUsage?.({
-      model: modelName,
+      model: fallbackModelName,
       promptTokens: Math.ceil(JSON.stringify(compactInput).length / 4),
       outputTokens: 0,
       accepted: false,

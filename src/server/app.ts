@@ -21,7 +21,8 @@ import {
   requireUserOrAdminAuth,
 } from './auth';
 import { GuardianAngelDatabase, isValidIanaTimeZone } from './db';
-import { getGeminiIntegrationStatus } from './multiSourceCollector';
+import { getGeminiIntegrationStatus, hasConfiguredSynthesisProvider } from './multiSourceCollector';
+import { getDailyLlmCallCap, isAutoLlmSynthesisEnabled } from './bedrockProvider';
 import { DeliveryNotifier } from './notifier';
 import { IntelligenceScheduler } from './scheduler';
 
@@ -33,6 +34,14 @@ const VALID_OUTCOME_LABELS = new Set([
   'false_positive',
   'missed_event',
   'correct_suppression',
+]);
+const VALID_EXPOSURE_ROLES = new Set([
+  'long_asset',
+  'short_asset',
+  'net_importer',
+  'net_exporter',
+  'rate_receiver',
+  'rate_borrower',
 ]);
 
 export function validatePrioritiesPayload(
@@ -69,12 +78,17 @@ export function validatePrioritiesPayload(
         horizonRaw === 'intraday' || horizonRaw === 'swing' || horizonRaw === 'multi_quarter'
           ? horizonRaw
           : undefined;
+      const roleRaw = String(rawSpec.exposureRole ?? '').trim();
+      const validRole = VALID_EXPOSURE_ROLES.has(roleRaw)
+        ? (roleRaw as NonNullable<UserPriority['exposureSpec']>['exposureRole'])
+        : undefined;
       exposureSpec = {
         tickers: cleanList(rawSpec.tickers, 24),
         benchmarks: cleanList(rawSpec.benchmarks, 24),
         channels: cleanList(rawSpec.channels, 48),
         geography: cleanList(rawSpec.geography, 80),
         horizon: validHorizon,
+        ...(validRole ? { exposureRole: validRole } : {}),
       };
     }
     cleaned.push({
@@ -229,6 +243,7 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
   // AWS Healthcheck Endpoint (never exposes secrets; advertises auth mode so UI knows when to prompt)
   app.get('/api/health', (_req: Request, res: Response) => {
     const sources = scheduler.getSourceStatusList();
+    const synthRouting = hasConfiguredSynthesisProvider(env);
     res.json({
       status: 'ok',
       dbReady: true,
@@ -241,6 +256,18 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
         profileReadAuthRequired: isProfileReadAuthRequired(env),
       },
       gemini: getGeminiIntegrationStatus(env),
+      llmProvider: {
+        mode: synthRouting.mode,
+        primary: synthRouting.primary,
+        failover: synthRouting.failover,
+        available: synthRouting.available,
+        bedrockRegion: synthRouting.bedrockRegion,
+        bedrockStage1Model: synthRouting.bedrockStage1Model,
+        bedrockStage2Model: synthRouting.bedrockStage2Model,
+        autoSynthesisEnabled: isAutoLlmSynthesisEnabled(env),
+        dailyCallCap: getDailyLlmCallCap(env),
+        todayCallCount: db.getTodayLlmCallCount(),
+      },
     });
   });
 

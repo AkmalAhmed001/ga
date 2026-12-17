@@ -40,6 +40,42 @@ Daily code pushes never touch `/var/data/guardian-angel/bible.db`:
 cd /opt/guardian-angel && git pull && docker compose up -d --build
 ```
 
+### 2b. Full-Time AI Synthesis with Amazon Bedrock (AWS Credits + Zero API Keys)
+Guardian Angel supports a pluggable LLM provider layer (`LLM_PROVIDER=bedrock|gemini|auto`) so you can run full-time unattended Stage-1 and Stage-2 synthesis entirely on **AWS credits** via an EC2 IAM Instance Role—no long-lived API keys required:
+
+1. Attach an IAM role to your EC2 instance with least-privilege Bedrock invoke permissions:
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": ["bedrock:InvokeModel"],
+         "Resource": [
+           "arn:aws:bedrock:*::foundation-model/*",
+           "arn:aws:bedrock:*:*:inference-profile/*"
+         ]
+       }
+     ]
+   }
+   ```
+2. Configure `.env` for **100% Amazon Bedrock** (or set `LLM_PROVIDER=auto` + `GEMINI_API_KEY` for Gemini primary with automatic Bedrock failover on 429 quota):
+   ```bash
+   LLM_PROVIDER=bedrock
+   AWS_BEDROCK_REGION=us-east-1
+   BEDROCK_MODEL_STAGE1=us.amazon.nova-pro-v1:0
+   BEDROCK_MODEL_STAGE2=us.amazon.nova-lite-v1:0
+   # Automatic sweeps default to AI synthesis enabled when LLM_PROVIDER=bedrock,
+   # bounded strictly by DAILY_LLM_CALL_CAP and queueHash caching:
+   DAILY_LLM_CALL_CAP=150
+   # Recommended SEC EDGAR fair-access contact header:
+   SEC_EDGAR_USER_AGENT="GuardianAngelIntelligence/2.0 (you@yourdomain.com)"
+   ```
+3. Verify the active LLM provider routing and daily budget counter via `/api/health`:
+   ```bash
+   curl -s http://127.0.0.1:3000/api/health | jq '.llmProvider'
+   ```
+
 ## 3. HTTPS (required before real users log in)
 User tokens and the admin token are sent in request headers, so never serve the app over plain HTTP on the internet.
 

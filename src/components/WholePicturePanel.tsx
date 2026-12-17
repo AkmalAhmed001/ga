@@ -120,6 +120,9 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
             >
               <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wide mb-0.5">
                 2×2 Macro Composite · {wholePicture.macroComposite.label}
+                {wholePicture.macroComposite.jurisdiction
+                  ? ` (${wholePicture.macroComposite.jurisdiction})`
+                  : ''}
               </div>
               <p className="text-[11.5px] text-[#44403C] leading-snug">
                 {wholePicture.macroComposite.explanation}
@@ -127,9 +130,50 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
             </div>
           )}
 
+          {wholePicture.sharedFactorStress && wholePicture.sharedFactorStress.length > 0 && (
+            <div className="px-3.5 py-2.5 rounded border border-[#FECACA] bg-[#FEF2F2]/70 text-xs space-y-1">
+              <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-[#9B1C1C]">
+                Shared Factor Concentration ({wholePicture.sharedFactorStress.length})
+              </div>
+              {wholePicture.sharedFactorStress.slice(0, 3).map((sf, i) => (
+                <p key={`sf-${i}`} className="text-[11.5px] text-[#44403C] leading-snug">
+                  {sf.summary}
+                </p>
+              ))}
+            </div>
+          )}
+
           <p className="text-xs sm:text-[13px] text-[#292524] leading-relaxed">
             {wholePicture.executiveWholePicture}
           </p>
+
+          {/* Verified Connected Economic Chains (cross-event transmission links within 72h) */}
+          {wholePicture.connectedEconomicChains && wholePicture.connectedEconomicChains.length > 0 && (
+            <div className="px-3.5 py-2.5 rounded border border-[#BFDBFE] bg-[#EFF6FF]/60 space-y-1.5">
+              <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-[#1B3B6F]">
+                Connected Economic Chains ({wholePicture.connectedEconomicChains.length})
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {wholePicture.connectedEconomicChains.slice(0, 4).map((lnk, idx) => (
+                  <div
+                    key={`econ-chain-${idx}`}
+                    className="px-2.5 py-1.5 rounded bg-white border border-[#DBEAFE] text-[11px]"
+                  >
+                    <div className="font-mono text-[10px] text-[#1B3B6F] font-semibold flex items-center justify-between gap-1.5">
+                      <span>
+                        {lnk.sourceAccessionCode.slice(-6)} → {lnk.targetAccessionCode.slice(-6)} ·{' '}
+                        {lnk.transmissionPath}
+                      </span>
+                      <span className="text-[#57534E]">
+                        {lnk.lagHours}h · {Math.round(lnk.confidence * 100)}%
+                      </span>
+                    </div>
+                    <p className="text-[#44403C] mt-0.5 leading-snug">{lnk.rationale}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Interaction Highlights (Reinforcing / Offsetting / Domino / Regime Conflict) */}
           {wholePicture.interactions.length > 0 && (
@@ -256,6 +300,25 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
                               {laneLabel} · {evDate}
                               {ev.isPriorDayArchive ? ' (prior day)' : ''}
                             </span>
+                            {ev.releasePhase === 'preview_or_consensus' && (
+                              <span
+                                className="inline-block px-1.5 py-0.2 rounded text-[9px] font-mono bg-[#E0E7FF] text-[#3730A3]"
+                                title="Scheduled catalyst preview — print not yet released"
+                              >
+                                Preview
+                              </span>
+                            )}
+                            {ev.economicSurprise && ev.economicSurprise.delta !== null && (
+                              <span
+                                className="inline-block px-1.5 py-0.2 rounded text-[9px] font-mono bg-[#FEF3C7] text-[#92400E]"
+                                title={ev.economicSurprise.summary}
+                              >
+                                {ev.economicSurprise.metric}{' '}
+                                {ev.economicSurprise.delta > 0 ? '+' : ''}
+                                {ev.economicSurprise.delta}
+                                {ev.economicSurprise.unit ?? ''}
+                              </span>
+                            )}
                             <span
                               className="inline-block px-1.5 py-0.2 rounded text-[9.5px] font-mono"
                               style={{ backgroundColor: cStyle.bg, color: cStyle.text }}
@@ -322,6 +385,9 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
                           {[...row.exposureSpec.tickers.slice(0, 3), ...row.exposureSpec.benchmarks.slice(0, 2)]
                             .filter((v, i, arr) => arr.indexOf(v) === i)
                             .join(' · ')}
+                          {row.exposureSpec.exposureRole && row.exposureSpec.exposureRole !== 'long_asset'
+                            ? ` · ${row.exposureSpec.exposureRole.replace(/_/g, ' ')}`
+                            : ''}
                         </div>
                       </td>
                       {row.cells.map((cell) => {

@@ -27,6 +27,7 @@ import {
   extractMarketPricesMap,
   extractMarketQuoteMetaMap,
   extractPreDrift3dMap,
+  hasConfiguredSynthesisProvider,
   pollGeminiIntelligence,
   pollMarketContext,
   pollSingleRssProvider,
@@ -34,12 +35,17 @@ import {
   synthesizeMultiLensDossierForEvent,
   synthesizeTailoredPortfolioBrief,
 } from './multiSourceCollector';
+import { getDailyLlmCallCap, isAutoLlmSynthesisEnabled } from './bedrockProvider';
 import {
   buildAnalyticalLensPromptBlock,
   classifyEventArchetypes,
+  getArchetypePrimaryAssets,
 } from '../intelligence/archetypeEngine';
 import { buildPortfolioWholePicture } from '../intelligence/compoundAnalysis';
+import { evaluateMarketConfirmation } from '../intelligence/marketConfirmation';
 import { buildRollingStorylines, deriveStorylineKey } from '../intelligence/storylineEngine';
+import { linkConnectedEconomicEvents } from '../intelligence/economicLinker';
+import { ALL_FEEDS, getFeedMaxItemsPerSweep } from '../config/feeds';
 import { getPersona } from '../config/personas';
 import { getProfileSectors } from '../intelligence/sectorMapping';
 
@@ -64,6 +70,7 @@ const MARKET_CONTEXT_RETRY_COOLDOWN_MS = 60_000;
 export class IntelligenceScheduler {
   private readonly db: GuardianAngelDatabase;
   private readonly notifier: DeliveryNotifier;
+  private readonly env: Record<string, string | undefined>;
   private readonly sourceRegistry: Map<string, SourceProviderStatus>;
   private marketContext: MarketContextSnapshot;
   private state: SchedulerState;
@@ -79,6 +86,7 @@ export class IntelligenceScheduler {
   ) {
     this.db = db;
     this.notifier = notifier;
+    this.env = env;
     this.sourceRegistry = new Map(
       this.db.getSourceHealthList().map((item) => [item.id, item])
     );
@@ -203,7 +211,42 @@ export class IntelligenceScheduler {
 
   private loadMarketHistory(days: number): MarketContextSnapshot[] {
     const rows = this.db.getRecentMarketSnapshots(days);
-    return rows.map((row) => {
+    const yieldKeys = new Set(['US10Y', 'REAL10Y', 'US2S10S', 'BREAKEVEN10Y', 'HY_OAS', 'IG_OAS']);
+
+    const pct = (cur: number | undefined, prev: number | undefined): number | null =>
+      typeof cur === 'number' && typeof prev === 'number' && prev > 0
+        ? Number((((cur - prev) / prev) * 100).toFixed(2))
+        : null;
+
+    const bps = (cur: number | undefined, prev: number | undefined): number | null =>
+      typeof cur === 'number' && typeof prev === 'number'
+        ? Number(((cur - prev) * 100).toFixed(1))
+        : null;
+
+    return rows.map((row, idx) => {
+      const rowMs = new Date(row.capturedAt).getTime();
+      // Find closest prior snapshot at least ~18h earlier for realized 1D fallback deltas
+      let prev1dRow: (typeof rows)[number] | null = null;
+      for (let j = idx - 1; j >= 0; j -= 1) {
+        const prevMs = new Date(rows[j].capturedAt).getTime();
+        if (Number.isFinite(rowMs) && Number.isFinite(prevMs) && rowMs - prevMs >= 18 * 60 * 60 * 1000) {
+          prev1dRow = rows[j];
+          break;
+        }
+      }
+      const metaMap = (row.quoteMeta ?? {}) as Record<
+        string,
+        {
+          change1dPct?: number | null;
+          change3dPct?: number | null;
+          change3dBps?: number | null;
+          change7dPct?: number | null;
+          changeBps?: number | null;
+          source?: string;
+          isStaleQuote?: boolean;
+        }
+      >;
+
       const fxPairs = [
         ['EURUSD', 'EUR/USD'],
         ['GBPUSD', 'GBP/USD'],
@@ -213,47 +256,118 @@ export class IntelligenceScheduler {
       ] as const;
       const fx = fxPairs
         .filter(([k]) => typeof row.prices[k] === 'number')
-        .map(([k, pair]) => ({
-          pair,
-          rate: row.prices[k],
-          referenceDate: row.capturedAt.slice(0, 10),
-        }));
+        .map(([k, pair]) => {
+          const m = metaMap[k];
+          return {
+            pair,
+            rate: row.prices[k],
+            referenceDate: row.capturedAt.slice(0, 10),
+            change24hPct:
+              typeof m?.change1dPct === 'number'
+                ? m.change1dPct
+                : pct(row.prices[k], prev1dRow?.prices[k]),
+            change3dPct: typeof m?.change3dPct === 'number' ? m.change3dPct : null,
+            change7dPct: typeof m?.change7dPct === 'number' ? m.change7dPct : null,
+            source: m?.source ?? 'snapshot',
+            isStaleQuote: Boolean(m?.isStaleQuote),
+          };
+        });
+
       const cryptoKeys = ['BTC', 'ETH', 'SOL'] as const;
       const crypto = cryptoKeys
         .filter((k) => typeof row.prices[k] === 'number')
-        .map((k) => ({
-          symbol: k,
-          name: k,
-          priceUsd: row.prices[k],
-          change24hPct: null,
-          source: 'snapshot',
-        }));
-      const equityKeys = ['SPX', 'NDX', 'NVDA', 'MSFT', 'JPM', 'VIX', 'DXY', 'US10Y', 'REAL10Y'] as const;
+        .map((k) => {
+          const m = metaMap[k];
+          return {
+            symbol: k,
+            name: k,
+            priceUsd: row.prices[k],
+            change24hPct:
+              typeof m?.change1dPct === 'number'
+                ? m.change1dPct
+                : pct(row.prices[k], prev1dRow?.prices[k]),
+            source: m?.source ?? 'snapshot',
+          };
+        });
+
+      const equityKeys = [
+        'SPX',
+        'NDX',
+        'NVDA',
+        'MSFT',
+        'JPM',
+        'HYG',
+        'LQD',
+        'VIX',
+        'DXY',
+        'US10Y',
+        'REAL10Y',
+        'US2S10S',
+        'BREAKEVEN10Y',
+        'HY_OAS',
+        'IG_OAS',
+      ] as const;
       const equities = equityKeys
         .filter((k) => typeof row.prices[k] === 'number')
-        .map((k) => ({
-          symbol: k,
-          name: k,
-          priceUsd: row.prices[k],
-          change24hPct: null,
-          source: 'snapshot',
-        }));
+        .map((k) => {
+          const m = metaMap[k];
+          const isYield = yieldKeys.has(k);
+          return {
+            symbol: k,
+            name: k,
+            priceUsd: row.prices[k],
+            change24hPct: isYield
+              ? null
+              : typeof m?.change1dPct === 'number'
+                ? m.change1dPct
+                : pct(row.prices[k], prev1dRow?.prices[k]),
+            change3dPct: isYield
+              ? null
+              : typeof m?.change3dPct === 'number'
+                ? m.change3dPct
+                : null,
+            change3dBps: isYield
+              ? typeof m?.change3dBps === 'number'
+                ? m.change3dBps
+                : null
+              : null,
+            change7dPct: typeof m?.change7dPct === 'number' ? m.change7dPct : null,
+            changeBps: isYield
+              ? typeof m?.changeBps === 'number'
+                ? m.changeBps
+                : bps(row.prices[k], prev1dRow?.prices[k])
+              : null,
+            isStaleQuote: Boolean(m?.isStaleQuote),
+            source: m?.source ?? 'snapshot',
+          };
+        });
+
       const cmdKeys = [
         ['XAU', 'oz'],
         ['BRENT', 'bbl'],
         ['WTI', 'bbl'],
+        ['NATGAS', 'MMBtu'],
         ['COPPER', 'lb'],
       ] as const;
       const commodities = cmdKeys
         .filter(([k]) => typeof row.prices[k] === 'number')
-        .map(([k, unit]) => ({
-          symbol: k,
-          name: k,
-          priceUsd: row.prices[k],
-          change24hPct: null,
-          unit,
-          source: 'snapshot',
-        }));
+        .map(([k, unit]) => {
+          const m = metaMap[k];
+          return {
+            symbol: k,
+            name: k,
+            priceUsd: row.prices[k],
+            change24hPct:
+              typeof m?.change1dPct === 'number'
+                ? m.change1dPct
+                : pct(row.prices[k], prev1dRow?.prices[k]),
+            change3dPct: typeof m?.change3dPct === 'number' ? m.change3dPct : null,
+            change7dPct: typeof m?.change7dPct === 'number' ? m.change7dPct : null,
+            unit,
+            source: m?.source ?? 'snapshot',
+          };
+        });
+
       return {
         fx,
         crypto,
@@ -288,7 +402,10 @@ export class IntelligenceScheduler {
 
     this.pollTimer = setInterval(() => {
       if (this.state.isRunning || !this.state.enabled) return;
-      this.executeSweep({ trigger: 'automatic', includeGemini: false }).catch(() => {
+      this.executeSweep({
+        trigger: 'automatic',
+        includeGemini: isAutoLlmSynthesisEnabled(this.env),
+      }).catch(() => {
         // Provider-level errors are captured in source_health & sweep logs
       });
     }, intervalMs);
@@ -432,10 +549,13 @@ export class IntelligenceScheduler {
           marketPromise = runMarketPoll(this.sourceRegistry, this.marketContext, false);
         }
 
+        const feedSpecById = new Map(ALL_FEEDS.map((f) => [f.id, f]));
         const rssPromise = Promise.all(
-          ALLOWLISTED_RSS_FEEDS.map((spec) =>
-            runRssPoll(spec, this.sourceRegistry, 2, false, effectiveRegime, uniqueSectors)
-          )
+          ALLOWLISTED_RSS_FEEDS.map((spec) => {
+            const feedCfg = feedSpecById.get(spec.id);
+            const maxItems = feedCfg ? getFeedMaxItemsPerSweep(feedCfg) : 3;
+            return runRssPoll(spec, this.sourceRegistry, maxItems, false, effectiveRegime, uniqueSectors);
+          })
         );
 
         const [rssResults, updatedMarket] = marketPromise
@@ -457,22 +577,29 @@ export class IntelligenceScheduler {
           'yahoo-commodities',
         ].filter((id) => this.sourceRegistry.get(id)?.status === 'Live').length;
 
+        const synthProvider = hasConfiguredSynthesisProvider(this.env);
         if (options.includeGemini !== false) {
-          sourcesTotal += 1;
-          const aiRes = await pollGeminiIntelligence(
-            options.priorities ?? [],
-            this.sourceRegistry,
-            {
-              recentPoolEvents: existingPoolContext,
-              marketContext: this.marketContext,
-              profiles: allProfiles,
+          if (synthProvider.primary === 'bedrock') {
+            // Bedrock mode synthesizes over the 28 allowlisted official/wire feeds directly (zero Gemini dependency)
+            aiStatus = 'active';
+            aiNote = null;
+          } else {
+            sourcesTotal += 1;
+            const aiRes = await pollGeminiIntelligence(
+              options.priorities ?? [],
+              this.sourceRegistry,
+              {
+                recentPoolEvents: existingPoolContext,
+                marketContext: this.marketContext,
+                profiles: allProfiles,
+              }
+            );
+            incomingEvents.push(...aiRes.events);
+            aiStatus = aiRes.aiStatus;
+            aiNote = aiRes.errorNote;
+            if (aiRes.aiStatus === 'active') {
+              sourcesSucceeded += 1;
             }
-          );
-          incomingEvents.push(...aiRes.events);
-          aiStatus = aiRes.aiStatus;
-          aiNote = aiRes.errorNote;
-          if (aiRes.aiStatus === 'active') {
-            sourcesSucceeded += 1;
           }
         }
       }
@@ -504,6 +631,29 @@ export class IntelligenceScheduler {
       const snapshotCapturedMs = new Date(snapshotCapturedAt).getTime();
       const preDrift3d = extractPreDrift3dMap(this.marketContext);
       let canonicalPool = this.db.getAllCanonicalEvents(120);
+
+      // Post-ingestion Cross-Event Economic Linker: populates `connectedEventIds` & typed `economicLinks`
+      // across distinct Central Bible events within a 72h rolling window (without mutating last_updated_at).
+      const linkResult = linkConnectedEconomicEvents(canonicalPool, {
+        maxWindowHours: 72,
+        marketContext: this.marketContext,
+      });
+      if (linkResult.links.length > 0) {
+        const linkUpdates: Array<{
+          eventId: string;
+          connectedEventIds: string[];
+          economicLinks: typeof linkResult.links;
+        }> = [];
+        for (const [eventId, connIds] of linkResult.connectedIdsByEventId.entries()) {
+          linkUpdates.push({
+            eventId,
+            connectedEventIds: connIds,
+            economicLinks: linkResult.linksByEventId.get(eventId) ?? [],
+          });
+        }
+        this.db.updateCanonicalEventConnections(linkUpdates);
+        canonicalPool = this.db.getAllCanonicalEvents(120);
+      }
       const freshEvents = canonicalPool.filter((ev) => {
         const evMs = new Date(ev.timestamp).getTime();
         return !(
@@ -519,26 +669,48 @@ export class IntelligenceScheduler {
           highSigSameDate.set(dk, (highSigSameDate.get(dk) ?? 0) + 1);
         }
       }
+      const RATE_OR_USD_SYMS = new Set(['US10Y', 'REAL10Y', 'US2S10S', 'BREAKEVEN10Y', 'HY_OAS', 'IG_OAS', 'DXY', 'VIX']);
+      const RISK_OR_COMMOD_SYMS = new Set(['SPX', 'NDX', 'NVDA', 'MSFT', 'JPM', 'HYG', 'LQD', 'BTC', 'ETH', 'SOL', 'XAU', 'COPPER', 'BRENT', 'WTI', 'NATGAS']);
       for (const ev of freshEvents) {
         const archMatches = classifyEventArchetypes(ev);
+        const confirmation = evaluateMarketConfirmation(ev, this.marketContext);
         const storyKey = deriveStorylineKey(ev).key;
         const dk = ev.dateKey || ev.timestamp.slice(0, 10);
         const concurrent = Math.max(0, (highSigSameDate.get(dk) ?? 1) - (ev.globalSignificance >= 70 ? 1 : 0));
         const codesToLog =
           archMatches.length > 0
-            ? archMatches.map((m) => m.archetype.code)
+            ? archMatches.map((m) => ({ code: m.archetype.code, assets: getArchetypePrimaryAssets(m.archetype.code) }))
             : ev.globalSignificance >= 70
-              ? ['UNCLASSIFIED.GENERAL']
+              ? [{ code: 'UNCLASSIFIED.GENERAL', assets: [] as string[] }]
               : [];
-        for (const code of codesToLog) {
+        for (const item of codesToLog) {
+          const upperAssets = item.assets.map((a: string) => a.toUpperCase());
+          const hasRates = upperAssets.some((a: string) => RATE_OR_USD_SYMS.has(a));
+          const hasRisk = upperAssets.some((a: string) => RISK_OR_COMMOD_SYMS.has(a));
+          let expectedDirection: 'up' | 'down' | 'two_sided' | 'neutral' = 'neutral';
+          if (confirmation.releasePhase === 'preview_or_consensus') {
+            expectedDirection = 'neutral';
+          } else if (confirmation.expectedTone === 'supply_tight') {
+            expectedDirection = hasRisk && !hasRates ? 'up' : 'two_sided';
+          } else if (confirmation.expectedTone === 'tightening_or_risk_off') {
+            if (hasRates && hasRisk) expectedDirection = 'two_sided';
+            else if (hasRates) expectedDirection = 'up';
+            else if (hasRisk) expectedDirection = 'down';
+          } else if (confirmation.expectedTone === 'easing_or_risk_on') {
+            if (hasRates && hasRisk) expectedDirection = 'two_sided';
+            else if (hasRates) expectedDirection = 'down';
+            else if (hasRisk) expectedDirection = 'up';
+          }
+
           this.db.recordArchetypeObservation({
-            archetypeCode: code,
+            archetypeCode: item.code,
             accessionId: ev.accessionCode,
             headline: ev.headline,
             regimeTag: activeRegimeForRouting.regime_tag,
             baselinePrices: livePrices,
             preDrift3d,
             observedAt: snapshotCapturedAt,
+            expectedDirection,
             initialSignificance: ev.globalSignificance,
             storylineKey: storyKey,
             concurrentShockCount: concurrent,
@@ -551,12 +723,19 @@ export class IntelligenceScheduler {
       const updatedStorylines = buildRollingStorylines(canonicalPool, 14, Date.now(), priorTheses);
       this.db.upsertStorylineTheses(updatedStorylines);
 
-      // Post-dedup Multi-Lens Gemini enrichment on top 3 corroborated high-significance Direct Verified Wire clusters.
-      // Runs when Gemini Search succeeded OR when only Search Grounding hit free-tier 429 quota (text/JSON synthesis may still have quota).
-      if (
+      // Post-dedup Multi-Lens LLM enrichment (Bedrock or Gemini) on top 3 corroborated high-significance wire clusters.
+      const synthProviderForStages = hasConfiguredSynthesisProvider(this.env);
+      const dailyLlmCap = getDailyLlmCallCap(this.env);
+      let todayLlmCalls = this.db.getTodayLlmCallCount();
+      const canRunSynthesisStages =
         options.includeGemini !== false &&
-        (aiStatus === 'active' || (aiStatus === 'quota-limited' && resolveGeminiApiKey() !== null))
-      ) {
+        synthProviderForStages.available &&
+        (aiStatus === 'active' ||
+          synthProviderForStages.primary === 'bedrock' ||
+          synthProviderForStages.failover === 'bedrock' ||
+          (aiStatus === 'quota-limited' && resolveGeminiApiKey(this.env) !== null));
+
+      if (canRunSynthesisStages && todayLlmCalls < dailyLlmCap) {
         const freshThresholdMs = Date.now() - 48 * 60 * 60 * 1000;
         const freshCandidates = canonicalPool.filter(
           (ev) =>
@@ -579,6 +758,10 @@ export class IntelligenceScheduler {
 
         const enrichedBatch: CentralPoolEvent[] = [];
         for (const targetWire of candidates) {
+          if (todayLlmCalls >= dailyLlmCap) {
+            aiNote = `Daily LLM synthesis cap reached (${dailyLlmCap} calls/UTC day); remaining wire items stay deterministic until next UTC day.`;
+            break;
+          }
           const clusterHistory = canonicalPool.filter(
             (e) => e.id !== targetWire.id && (e.clusterId === targetWire.clusterId || e.domain === targetWire.domain)
           );
@@ -592,9 +775,19 @@ export class IntelligenceScheduler {
             livePrices.NDX ? `NDX=${livePrices.NDX}` : null,
             livePrices.VIX ? `VIX=${livePrices.VIX}` : null,
             livePrices.US10Y ? `US10Y=${livePrices.US10Y}%` : null,
-            livePrices.REAL10Y ? `REAL10Y=${livePrices.REAL10Y}%` : null,
+            typeof livePrices.REAL10Y === 'number' ? `REAL10Y=${livePrices.REAL10Y}%` : null,
+            typeof activeRegimeForRouting.curve_2s10s_bps === 'number'
+              ? `2s10s=${activeRegimeForRouting.curve_2s10s_bps}bps`
+              : null,
+            typeof activeRegimeForRouting.breakeven_10y === 'number'
+              ? `10YBE=${activeRegimeForRouting.breakeven_10y}%`
+              : null,
+            typeof activeRegimeForRouting.hy_oas_bps === 'number'
+              ? `HY_OAS=${activeRegimeForRouting.hy_oas_bps}bps`
+              : null,
             livePrices.XAU ? `XAU=${livePrices.XAU}` : null,
             livePrices.BRENT ? `BRENT=${livePrices.BRENT}` : null,
+            livePrices.NATGAS ? `NATGAS=${livePrices.NATGAS}` : null,
             livePrices.COPPER ? `COPPER=${livePrices.COPPER}` : null,
             livePrices.DXY ? `DXY=${livePrices.DXY}` : null,
           ]
@@ -612,7 +805,9 @@ export class IntelligenceScheduler {
             basketConcentrations: deriveUserBasketConcentrations(allProfiles),
             registry: this.sourceRegistry,
             analyticalLensBlock: analyticalLensBlock || undefined,
+            env: this.env,
             onUsage: (usage) => {
+              todayLlmCalls += 1;
               this.db.recordLlmUsage({
                 sweepId,
                 stage: 'stage1_multilens',
@@ -680,19 +875,16 @@ export class IntelligenceScheduler {
         unconfirmedInterrupts += baselineWhole.events.filter((e) => e.unconfirmedInterruptFlag).length;
 
         const exactHit = this.db.getCachedPortfolioSynthesis(profile.id, baselineWhole.queueHash);
+        const canRunStage2Now = canRunSynthesisStages && todayLlmCalls < dailyLlmCap;
         if (
           exactHit &&
-          !(exactHit.synthesisMode === 'deterministic_matrix' && options.includeGemini !== false && aiStatus === 'active')
+          !(exactHit.synthesisMode === 'deterministic_matrix' && canRunStage2Now)
         ) {
           synthesisCacheHits += 1;
         } else {
           synthesisCacheMisses += 1;
           let finalWhole = baselineWhole;
-          if (
-            options.includeGemini !== false &&
-            aiStatus === 'active' &&
-            baselineWhole.events.length > 0
-          ) {
+          if (canRunStage2Now && baselineWhole.events.length > 0) {
             const matchedCodes = Array.from(
               new Set(baselineWhole.events.flatMap((e) => e.archetypeCodes))
             );
@@ -715,7 +907,9 @@ export class IntelligenceScheduler {
               empiricalStatsNote,
               priorDispatchTexts: priorCached ? [priorCached.executiveWholePicture] : [],
               registry: this.sourceRegistry,
+              env: this.env,
               onUsage: (u) => {
+                todayLlmCalls += 1;
                 this.db.recordLlmUsage({
                   sweepId,
                   stage: 'stage2_whole_picture',

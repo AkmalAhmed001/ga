@@ -3,13 +3,29 @@ import { UserProfile, UserPriority, DecisionAuditReasonCode } from './types';
 import { getProfileSectors, getEventSectorRelevance } from './sectorMapping';
 import { MarketContextSnapshot } from './types';
 import { matchesWholeKeyword } from './textMatch';
+import { computeAssetSigma, evaluateMarketConfirmation } from './marketConfirmation';
+
+const VALIDATION_SIGMA_THRESHOLD = 1.25;
+
+export interface CalibrationOptions {
+  /**
+   * When true (default), logs proposed keyword/threshold changes to `decision_audit`
+   * WITHOUT mutating user-authored `user_profiles.priorities` keywords.
+   */
+  shadowMode?: boolean;
+}
 
 export interface CalibrationOutcome {
+  shadowMode: boolean;
   keywordAdjustments: number;
   thresholdAdjustments: number;
   sourceScoreUpdates: number;
   patternsLearned: number;
   patternsForgotten: number;
+  directionalValidatedCount: number;
+  directionalTotalCount: number;
+  baseRateHitPct: number | null;
+  brierScore: number | null;
 }
 
 export interface MarketValidationResult {
@@ -21,31 +37,50 @@ export interface MarketValidationResult {
 
 /**
  * Runs daily calibration using market validation outcomes.
- * Adjusts keyword weights, sector thresholds, and source scores based on
- * what actually moved markets vs what was predicted.
+ * Defaults to strict **shadow mode** (`shadowMode: true`) so user-authored stakes/keywords
+ * are NEVER silently mutated; proposed changes + directional hit-rate, random-window base rate,
+ * and Brier calibration metrics are logged to `decision_audit`.
  */
 export async function runDailyCalibration(
   db: GuardianAngelDatabase,
-  marketHistory: MarketContextSnapshot[]
+  marketHistory: MarketContextSnapshot[],
+  options: CalibrationOptions = {}
 ): Promise<CalibrationOutcome> {
+  const shadowMode = options.shadowMode !== false;
   const profiles = db.getAllUserProfiles();
   let totalKeywordAdjustments = 0;
   let totalThresholdAdjustments = 0;
   let totalSourceScoreUpdates = 0;
   let totalPatternsLearned = 0;
   let totalPatternsForgotten = 0;
+  let directionalValidatedCount = 0;
+  let directionalTotalCount = 0;
+  let brierSum = 0;
+  let brierN = 0;
+
+  const baseRateHitPct = computeRandomWindowBaseRatePct(marketHistory);
 
   for (const profile of profiles) {
     const dispatches = db.getDecisionAuditLogs(profile.id, 500);
     if (dispatches.length === 0) continue;
 
-    // Classify outcomes using market data
+    // Classify outcomes using σ-normalized, direction-checked market data
     const outcomes = classifyDispatchOutcomes(db, dispatches, marketHistory, profile);
+    for (const o of outcomes) {
+      if (o.outcome === 'validated' || o.outcome === 'false_alarm') {
+        directionalTotalCount += 1;
+        const actual = o.outcome === 'validated' ? 1 : 0;
+        if (actual === 1) directionalValidatedCount += 1;
+        const prob = Math.max(0.05, Math.min(0.95, o.predictedProb));
+        brierSum += (prob - actual) ** 2;
+        brierN += 1;
+      }
+    }
 
-    // Adjust keyword weights per priority
-    totalKeywordAdjustments += adjustKeywordWeights(db, profile, outcomes);
+    // Propose (or apply only when shadowMode=false) keyword weight adjustments
+    totalKeywordAdjustments += adjustKeywordWeights(db, profile, outcomes, shadowMode);
 
-    // Adjust sector thresholds
+    // Log sector threshold calibration proposals
     totalThresholdAdjustments += adjustSectorThresholds(db, profile, outcomes);
   }
 
@@ -57,13 +92,64 @@ export async function runDailyCalibration(
   totalPatternsLearned = patternResult.added;
   totalPatternsForgotten = patternResult.removed;
 
+  const brierScore = brierN > 0 ? Number((brierSum / brierN).toFixed(4)) : null;
+
   return {
+    shadowMode,
     keywordAdjustments: totalKeywordAdjustments,
     thresholdAdjustments: totalThresholdAdjustments,
     sourceScoreUpdates: totalSourceScoreUpdates,
     patternsLearned: totalPatternsLearned,
     patternsForgotten: totalPatternsForgotten,
+    directionalValidatedCount,
+    directionalTotalCount,
+    baseRateHitPct,
+    brierScore,
   };
+}
+
+/**
+ * Computes the empirical base rate (% of snapshots where any tracked benchmark moved >= 1.25σ)
+ * so calibration hit rates can always be compared against a control-group baseline.
+ */
+export function computeRandomWindowBaseRatePct(
+  marketHistory: MarketContextSnapshot[]
+): number | null {
+  if (marketHistory.length === 0) return null;
+  let evaluated = 0;
+  let exceeded = 0;
+  for (const snap of marketHistory) {
+    let maxSigma = 0;
+    let hasAnyDelta = false;
+    for (const eq of snap.equities ?? []) {
+      const sym = eq.symbol.toUpperCase();
+      const delta = YIELD_CALIBRATION_SYMBOLS.has(sym)
+        ? (typeof eq.changeBps === 'number' ? eq.changeBps : null)
+        : (typeof eq.change24hPct === 'number' ? eq.change24hPct : null);
+      if (delta !== null) {
+        hasAnyDelta = true;
+        maxSigma = Math.max(maxSigma, computeAssetSigma(sym, delta));
+      }
+    }
+    for (const cmd of snap.commodities ?? []) {
+      if (typeof cmd.change24hPct === 'number') {
+        hasAnyDelta = true;
+        maxSigma = Math.max(maxSigma, computeAssetSigma(cmd.symbol.toUpperCase(), cmd.change24hPct));
+      }
+    }
+    for (const fx of snap.fx ?? []) {
+      if (typeof fx.change24hPct === 'number') {
+        hasAnyDelta = true;
+        maxSigma = Math.max(maxSigma, computeAssetSigma(fx.pair.replace('/', '').toUpperCase(), fx.change24hPct));
+      }
+    }
+    if (hasAnyDelta) {
+      evaluated += 1;
+      if (maxSigma >= VALIDATION_SIGMA_THRESHOLD) exceeded += 1;
+    }
+  }
+  if (evaluated === 0) return null;
+  return Number(((exceeded / evaluated) * 100).toFixed(1));
 }
 
 function classifyDispatchOutcomes(
@@ -76,6 +162,7 @@ function classifyDispatchOutcomes(
   eventText: string;
   outcome: 'validated' | 'false_alarm' | 'missed';
   magnitude: number;
+  predictedProb: number;
   matchedPriority: UserPriority | null;
   matchedSectors: string[];
 }> {
@@ -86,6 +173,7 @@ function classifyDispatchOutcomes(
     eventText: string;
     outcome: 'validated' | 'false_alarm' | 'missed';
     magnitude: number;
+    predictedProb: number;
     matchedPriority: UserPriority | null;
     matchedSectors: string[];
   }> = [];
@@ -96,18 +184,23 @@ function classifyDispatchOutcomes(
 
     const eventText = `${event.headline} ${event.sections?.event ?? ''} ${(event.keywords ?? []).join(' ')}`;
     const isDispatched = dispatch.deliveryLane !== 'suppressed';
+    const predictedProb = Math.max(0.1, Math.min(0.95, (event.globalSignificance ?? 60) / 100));
 
     if (isDispatched) {
       const matchedPriority = findMatchedPriority(event, profile, dispatch.matchedStakes);
-      const magnitude = computeMarketMove(event, matchedPriority, marketHistory);
+      const moveEval = computeSignedMarketMoveSigma(event, matchedPriority, marketHistory);
       const matchedSectors = getMatchedSectors(event, profile);
 
       results.push({
         accessionId: dispatch.accessionId,
         eventText,
-        outcome: magnitude >= 2.0 ? 'validated' : 'false_alarm',
+        outcome:
+          moveEval.maxSigma >= VALIDATION_SIGMA_THRESHOLD && moveEval.directionAligned
+            ? 'validated'
+            : 'false_alarm',
         matchedPriority,
-        magnitude,
+        magnitude: moveEval.maxSigma,
+        predictedProb,
         matchedSectors,
       });
     } else {
@@ -119,7 +212,8 @@ function classifyDispatchOutcomes(
           outcome: 'missed',
           matchedPriority: null,
           magnitude: missed.magnitude,
-          matchedSectors: [],
+          predictedProb,
+          matchedSectors: getMatchedSectors(event, profile),
         });
       }
     }
@@ -154,76 +248,240 @@ function getMatchedSectors(event: any, profile: UserProfile): string[] {
   return getEventSectorRelevance(event, userSectors).map(r => r.sector.id);
 }
 
-function computeMarketMove(
+const YIELD_CALIBRATION_SYMBOLS = new Set([
+  'US10Y',
+  'REAL10Y',
+  'US2S10S',
+  'BREAKEVEN10Y',
+  'HY_OAS',
+  'IG_OAS',
+]);
+const RISK_OFF_UP_SYMBOLS = new Set(['US10Y', 'REAL10Y', 'HY_OAS', 'IG_OAS', 'DXY', 'VIX']);
+const RISK_OFF_DOWN_SYMBOLS = new Set(['SPX', 'NDX', 'NVDA', 'MSFT', 'JPM', 'HYG', 'LQD', 'BTC', 'ETH', 'SOL']);
+const COMMODITY_UP_SYMBOLS = new Set(['BRENT', 'WTI', 'NATGAS', 'XAU', 'COPPER']);
+
+function normalizeCalibrationSymbol(symbol: string): string {
+  const compact = symbol.toUpperCase().replace(/[\/\-]/g, '');
+  if (compact === 'PKR') return 'USDPKR';
+  if (compact === 'SOX') return 'NDX';
+  return compact;
+}
+
+function getAssetPrice(snapshot: MarketContextSnapshot, symbol: string): number | null {
+  const norm = symbol.toUpperCase();
+  const compact = normalizeCalibrationSymbol(norm);
+
+  const crypto = snapshot.crypto?.find((c) => c.symbol.toUpperCase() === compact);
+  if (crypto && typeof crypto.priceUsd === 'number' && crypto.priceUsd > 0) return crypto.priceUsd;
+
+  const equity = snapshot.equities?.find((e) => e.symbol.toUpperCase() === compact);
+  if (equity && typeof equity.priceUsd === 'number' && Number.isFinite(equity.priceUsd)) {
+    if (equity.priceUsd > 0 || YIELD_CALIBRATION_SYMBOLS.has(compact)) return equity.priceUsd;
+  }
+
+  const commodity = snapshot.commodities?.find((c) => c.symbol.toUpperCase() === compact);
+  if (commodity && typeof commodity.priceUsd === 'number' && commodity.priceUsd > 0) return commodity.priceUsd;
+
+  const fx = snapshot.fx?.find((f) => f.pair.toUpperCase().replace(/[\/\-]/g, '') === compact);
+  if (fx && typeof fx.rate === 'number' && fx.rate > 0) return fx.rate;
+
+  return null;
+}
+
+function isMoveSignAligned(
+  expectedTone: ReturnType<typeof evaluateMarketConfirmation>['expectedTone'],
+  symbol: string,
+  signedDelta: number
+): boolean {
+  if (expectedTone === 'mixed_or_neutral' || signedDelta === 0) return true;
+  if (expectedTone === 'supply_tight') {
+    if (COMMODITY_UP_SYMBOLS.has(symbol)) return signedDelta > 0;
+    return true;
+  }
+  if (expectedTone === 'tightening_or_risk_off') {
+    if (RISK_OFF_UP_SYMBOLS.has(symbol)) return signedDelta > 0;
+    if (RISK_OFF_DOWN_SYMBOLS.has(symbol)) return signedDelta < 0;
+    return true;
+  }
+  if (expectedTone === 'easing_or_risk_on') {
+    if (RISK_OFF_UP_SYMBOLS.has(symbol)) return signedDelta < 0;
+    if (RISK_OFF_DOWN_SYMBOLS.has(symbol)) return signedDelta > 0;
+    return true;
+  }
+  return true;
+}
+
+/**
+ * Computes peak realized asset move in volatility-normalized σ units across [T0, T0+24h],
+ * checking directional sign alignment against the event's expected tone.
+ * Uses realized post-event price-to-price returns first (avoiding pre-event trailing bleed),
+ * falling back to explicit snapshot deltas only when baseline price is absent.
+ */
+function computeSignedMarketMoveSigma(
   event: any,
   priority: UserPriority | null,
   marketHistory: MarketContextSnapshot[]
-): number {
-  if (!priority) return 0;
+): { maxSigma: number; directionAligned: boolean } {
+  if (!priority) return { maxSigma: 0, directionAligned: false };
 
-  const assetSymbols = mapPriorityToAssets(priority.keywords);
-  if (assetSymbols.length === 0) return 0;
+  const assetSymbols = mapPriorityToAssets(priority);
+  if (assetSymbols.length === 0) return { maxSigma: 0, directionAligned: false };
 
   const eventMs = new Date(event.timestamp).getTime();
-  if (!Number.isFinite(eventMs)) return 0;
-  const windowEnd = eventMs + 6 * 60 * 60 * 1000;
+  if (!Number.isFinite(eventMs)) return { maxSigma: 0, directionAligned: false };
+  const windowEnd = eventMs + 24 * 60 * 60 * 1000;
 
-  let maxMove = 0;
+  const sortedHistory = [...marketHistory]
+    .filter((s) => Boolean(s.updatedAt) && Number.isFinite(new Date(s.updatedAt!).getTime()))
+    .sort((a, b) => new Date(a.updatedAt!).getTime() - new Date(b.updatedAt!).getTime());
 
-  for (const snapshot of marketHistory) {
-    if (!snapshot.updatedAt) continue;
-    const snapTime = new Date(snapshot.updatedAt).getTime();
-    if (!Number.isFinite(snapTime) || snapTime < eventMs || snapTime > windowEnd) continue;
-
-    for (const symbol of assetSymbols) {
-      const move = getAssetMove(snapshot, symbol);
-      if (move !== null) maxMove = Math.max(maxMove, Math.abs(move));
+  // Closest baseline snapshot at or slightly before T0 (up to 6h prior), else first in-window snapshot
+  let baselineSnap: MarketContextSnapshot | null = null;
+  for (const snap of sortedHistory) {
+    const snapTime = new Date(snap.updatedAt!).getTime();
+    if (snapTime <= eventMs && eventMs - snapTime <= 6 * 60 * 60 * 1000) {
+      baselineSnap = snap;
+    } else if (snapTime >= eventMs && snapTime <= windowEnd && !baselineSnap) {
+      baselineSnap = snap;
+      break;
     }
   }
 
-  return maxMove;
+  const expectedTone = evaluateMarketConfirmation(event, baselineSnap).expectedTone;
+  let maxSigma = 0;
+  let peakSymbol = '';
+  let peakSignedDelta = 0;
+
+  for (const snapshot of sortedHistory) {
+    const snapTime = new Date(snapshot.updatedAt!).getTime();
+    if (snapTime < eventMs || snapTime > windowEnd) continue;
+
+    for (const symbol of assetSymbols) {
+      const compact = normalizeCalibrationSymbol(symbol);
+      const isYield = YIELD_CALIBRATION_SYMBOLS.has(compact);
+      let delta: number | null = null;
+
+      // Prefer realized T0 -> T1 price delta to exclude pre-headline trailing moves
+      if (baselineSnap && baselineSnap !== snapshot) {
+        const p0 = getAssetPrice(baselineSnap, compact);
+        const p1 = getAssetPrice(snapshot, compact);
+        if (p0 !== null && p1 !== null && (isYield || p0 > 0)) {
+          delta = isYield ? (p1 - p0) * 100 : ((p1 - p0) / p0) * 100;
+        }
+      }
+      if (delta === null) {
+        delta = getRawAssetDelta(snapshot, compact);
+      }
+      if (delta !== null) {
+        const z = computeAssetSigma(compact, delta);
+        if (z > maxSigma) {
+          maxSigma = z;
+          peakSymbol = compact;
+          peakSignedDelta = delta;
+        }
+      }
+    }
+  }
+
+  const directionAligned =
+    peakSymbol.length > 0 ? isMoveSignAligned(expectedTone, peakSymbol, peakSignedDelta) : false;
+
+  return {
+    maxSigma: Number(maxSigma.toFixed(2)),
+    directionAligned,
+  };
 }
 
-function mapPriorityToAssets(keywords: string[]): string[] {
+function mapPriorityToAssets(priority: UserPriority): string[] {
   const assets = new Set<string>();
-  const kwLower = keywords.map(k => k.toLowerCase());
+  const kwLower = [
+    ...priority.keywords,
+    priority.focusTitle,
+    priority.exposureContext,
+  ].map((k) => k.toLowerCase());
+  const combined = kwLower.join(' ');
 
-  if (kwLower.some(k => ['btc','bitcoin','eth','ethereum','sol','solana','crypto'].includes(k))) {
+  for (const b of priority.exposureSpec?.benchmarks ?? []) {
+    assets.add(normalizeCalibrationSymbol(b));
+  }
+  for (const t of priority.exposureSpec?.tickers ?? []) {
+    assets.add(normalizeCalibrationSymbol(t));
+  }
+
+  if (/\b(btc|bitcoin|eth|ethereum|sol|solana|crypto|stablecoin)\b/.test(combined)) {
     assets.add('BTC'); assets.add('ETH'); assets.add('SOL');
   }
-  if (kwLower.some(k => ['nvidia','nvda','amd','tsmc','semiconductor','nasdaq','sox'].includes(k))) {
-    assets.add('NVDA'); assets.add('AMD'); assets.add('TSM'); assets.add('SOX');
+  if (/\b(nvidia|nvda|amd|tsmc|semiconductor|nasdaq|sox|ai chip|hyperscaler|msft|microsoft)\b/.test(combined)) {
+    assets.add('NVDA'); assets.add('MSFT'); assets.add('NDX'); assets.add('SPX');
   }
-  if (kwLower.some(k => ['brent','wti','crude','oil','hormuz','opec'].includes(k))) {
+  if (/\b(bank|banks|jpm|jpmorgan|bac|gs|kre|credit|high yield|hyg)\b/.test(combined)) {
+    assets.add('JPM'); assets.add('HYG'); assets.add('SPX');
+  }
+  if (/\b(brent|wti|crude|oil|hormuz|opec|energy|diesel|ogra)\b/.test(combined)) {
     assets.add('BRENT'); assets.add('WTI');
   }
-  if (kwLower.some(k => ['yield','treasury','fed','fomc','ecb','boj','dxy','usd','jpy','eur'].includes(k))) {
-    assets.add('US10Y'); assets.add('DXY'); assets.add('USD/JPY');
+  if (/\b(natural gas|natgas|lng|henry hub|ttf)\b/.test(combined)) {
+    assets.add('NATGAS');
   }
-  if (kwLower.some(k => ['pkr','rupee','sbp','kibor','t-bill','pib'].includes(k))) {
-    assets.add('PKR'); assets.add('KSE100');
+  if (/\b(gold|xau|bullion|real yield|tips)\b/.test(combined)) {
+    assets.add('XAU'); assets.add('REAL10Y');
+  }
+  if (/\b(copper|lme|industrial metal|mining)\b/.test(combined)) {
+    assets.add('COPPER');
+  }
+  if (/\b(yield|treasury|fed|fomc|ecb|boj|dxy|usd|jpy|eur|gbp|boe)\b/.test(combined)) {
+    assets.add('US10Y'); assets.add('DXY'); assets.add('USDJPY'); assets.add('EURUSD');
+  }
+  if (/\b(pkr|rupee|sbp|kibor|t-bill|pib|pakistan|imf)\b/.test(combined)) {
+    assets.add('USDPKR');
   }
 
   return Array.from(assets);
 }
 
+/** Returns native 1D move (bps for yields, % for all other assets) for σ normalization. */
+function getRawAssetDelta(snapshot: MarketContextSnapshot, symbol: string): number | null {
+  const norm = symbol.toUpperCase();
+  const compact = normalizeCalibrationSymbol(norm);
+
+  const crypto = snapshot.crypto?.find((c) => c.symbol.toUpperCase() === compact);
+  if (crypto && typeof crypto.change24hPct === 'number') return crypto.change24hPct;
+
+  const equity = snapshot.equities?.find((e) => e.symbol.toUpperCase() === compact);
+  if (equity) {
+    if (YIELD_CALIBRATION_SYMBOLS.has(compact)) {
+      if (typeof equity.changeBps === 'number') return equity.changeBps;
+      return null;
+    }
+    if (typeof equity.change24hPct === 'number') return equity.change24hPct;
+  }
+
+  const commodity = snapshot.commodities?.find((c) => c.symbol.toUpperCase() === compact);
+  if (commodity && typeof commodity.change24hPct === 'number') return commodity.change24hPct;
+
+  const fx = snapshot.fx?.find((f) => f.pair.toUpperCase().replace(/[\/\-]/g, '') === compact);
+  if (fx && typeof fx.change24hPct === 'number') return fx.change24hPct;
+
+  return null;
+}
+
 export function getAssetMove(snapshot: MarketContextSnapshot, symbol: string): number | null {
   const norm = symbol.toUpperCase();
-  const compact = norm.replace(/[\/\-]/g, '');
+  const compact = normalizeCalibrationSymbol(norm);
 
-  const crypto = snapshot.crypto?.find((c) => c.symbol.toUpperCase() === norm);
+  const crypto = snapshot.crypto?.find((c) => c.symbol.toUpperCase() === compact);
   if (crypto && crypto.change24hPct !== null) return crypto.change24hPct;
 
   const equity = snapshot.equities?.find((e) => {
     const sym = e.symbol.toUpperCase();
-    return sym === norm || (norm === 'SOX' && sym === 'NDX');
+    return sym === compact || (norm === 'SOX' && sym === 'NDX');
   });
   if (equity) {
     if (typeof equity.change24hPct === 'number') return equity.change24hPct;
     if (typeof equity.changeBps === 'number') return equity.changeBps / 10; // ~10bps ≈ 1% equity move equivalent
   }
 
-  const commodity = snapshot.commodities?.find((c) => c.symbol.toUpperCase() === norm);
+  const commodity = snapshot.commodities?.find((c) => c.symbol.toUpperCase() === compact);
   if (commodity && commodity.change24hPct !== null) return commodity.change24hPct;
 
   const fx = snapshot.fx?.find((f) => {
@@ -257,10 +515,9 @@ function checkMissedDetection(
 }
 
 /**
- * Adjust keyword weights based on validation outcomes.
- * Uses a single consistent [0.0, 1.0] scale where index 0 = weight 1.0 (highest priority)
- * and index k = max(0, 1.0 - k * 0.05), so promoting a keyword ALWAYS moves it closer to index 0
- * and demoting ALWAYS moves it further down the list.
+ * Evaluates keyword validation rates based on direction-checked σ outcomes.
+ * In `shadowMode = true` (default), logs proposals to `decision_audit` ONLY and
+ * NEVER mutates user-authored `user_profiles.priorities` keywords.
  */
 function adjustKeywordWeights(
   db: GuardianAngelDatabase,
@@ -271,7 +528,8 @@ function adjustKeywordWeights(
     outcome: string;
     matchedPriority: UserPriority | null;
     matchedSectors: string[];
-  }>
+  }>,
+  shadowMode: boolean
 ): number {
   let adjustments = 0;
   let profileMutated = false;
@@ -307,24 +565,30 @@ function adjustKeywordWeights(
       else if (validationRate < 0.3) newWeight = Math.max(0.05, currentWeight - 0.05);
 
       if (Math.abs(newWeight - currentWeight) > 0.02) {
-        const otherKeywords = priority.keywords.filter((k) => k !== keyword);
-        const clampedWeight = Math.max(0, Math.min(1.0, newWeight));
-        const insertIndex = Math.max(
-          0,
-          Math.min(otherKeywords.length, Math.round((1.0 - clampedWeight) / 0.05))
-        );
-        otherKeywords.splice(insertIndex, 0, keyword);
-        priority.keywords = otherKeywords;
-        profileMutated = true;
+        if (!shadowMode) {
+          const otherKeywords = priority.keywords.filter((k) => k !== keyword);
+          const clampedWeight = Math.max(0, Math.min(1.0, newWeight));
+          const insertIndex = Math.max(
+            0,
+            Math.min(otherKeywords.length, Math.round((1.0 - clampedWeight) / 0.05))
+          );
+          otherKeywords.splice(insertIndex, 0, keyword);
+          priority.keywords = otherKeywords;
+          profileMutated = true;
+        }
 
-        logCalibration(db, profile.id, 'CALIBRATION_KEYWORD_WEIGHT',
-          `keyword=${keyword}, slot=${priority.slot}, ${currentWeight.toFixed(2)}→${newWeight.toFixed(2)}, validated=${validated}/${total}`);
+        logCalibration(
+          db,
+          profile.id,
+          'CALIBRATION_KEYWORD_WEIGHT',
+          `shadow_mode=${shadowMode}, keyword=${keyword}, slot=${priority.slot}, ${currentWeight.toFixed(2)}→${newWeight.toFixed(2)}, validated=${validated}/${total}`
+        );
         adjustments++;
       }
     }
   }
 
-  if (profileMutated) {
+  if (!shadowMode && profileMutated) {
     db.updateUserProfile(profile.id, { priorities: updatedPriorities });
     db.invalidatePortfolioSynthesis(profile.id);
   }
@@ -399,6 +663,10 @@ function updateSourcePredictiveScores(
   const events = db.getAllCanonicalEvents(200);
   if (events.length === 0 || marketHistory.length === 0) return 0;
 
+  const sortedHistory = [...marketHistory]
+    .filter((s) => Boolean(s.updatedAt) && Number.isFinite(new Date(s.updatedAt!).getTime()))
+    .sort((a, b) => new Date(a.updatedAt!).getTime() - new Date(b.updatedAt!).getTime());
+
   const sourceStats = new Map<string, { total: number; validated: number }>();
   for (const ev of events) {
     const providerIds = ev.sourceProviderIds ?? [];
@@ -406,22 +674,35 @@ function updateSourcePredictiveScores(
     const evMs = new Date(ev.timestamp).getTime();
     if (!Number.isFinite(evMs)) continue;
 
-    // Check if any asset in snapshots within [T0, T0+24h] moved >= 1.5%
-    let maxMove = 0;
-    for (const snap of marketHistory) {
-      if (!snap.updatedAt) continue;
-      const sMs = new Date(snap.updatedAt).getTime();
-      if (!Number.isFinite(sMs) || sMs < evMs || sMs > evMs + 24 * 60 * 60 * 1000) continue;
+    // Check if any tracked asset moved >= 1.25σ within [T0, T0+24h]
+    let maxSigma = 0;
+    for (const snap of sortedHistory) {
+      const sMs = new Date(snap.updatedAt!).getTime();
+      if (sMs < evMs || sMs > evMs + 24 * 60 * 60 * 1000) continue;
       for (const eq of snap.equities ?? []) {
-        const m = typeof eq.changeBps === 'number' ? Math.abs(eq.changeBps) / 7 : Math.abs(eq.change24hPct ?? 0);
-        if (m > maxMove) maxMove = m;
+        const sym = eq.symbol.toUpperCase();
+        const delta = YIELD_CALIBRATION_SYMBOLS.has(sym)
+          ? (typeof eq.changeBps === 'number' ? eq.changeBps : null)
+          : (typeof eq.change24hPct === 'number' ? eq.change24hPct : null);
+        if (delta !== null) maxSigma = Math.max(maxSigma, computeAssetSigma(sym, delta));
       }
       for (const cmd of snap.commodities ?? []) {
-        const m = Math.abs(cmd.change24hPct ?? 0);
-        if (m > maxMove) maxMove = m;
+        if (typeof cmd.change24hPct === 'number') {
+          maxSigma = Math.max(maxSigma, computeAssetSigma(cmd.symbol.toUpperCase(), cmd.change24hPct));
+        }
+      }
+      for (const fx of snap.fx ?? []) {
+        if (typeof fx.change24hPct === 'number') {
+          maxSigma = Math.max(maxSigma, computeAssetSigma(fx.pair.replace('/', '').toUpperCase(), fx.change24hPct));
+        }
+      }
+      for (const coin of snap.crypto ?? []) {
+        if (typeof coin.change24hPct === 'number') {
+          maxSigma = Math.max(maxSigma, computeAssetSigma(coin.symbol.toUpperCase(), coin.change24hPct));
+        }
       }
     }
-    const isHit = maxMove >= 1.5;
+    const isHit = maxSigma >= VALIDATION_SIGMA_THRESHOLD;
     for (const pid of providerIds) {
       const entry = sourceStats.get(pid) ?? { total: 0, validated: 0 };
       entry.total += 1;

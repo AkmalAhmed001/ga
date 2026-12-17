@@ -2,10 +2,12 @@ import {
   CausalEvidenceChain,
   CentralPoolEvent,
   DistributionResult,
+  EconomicEventLink,
   MarketContextSnapshot,
   MarketRegimeSnapshot,
   MarketRegimeTag,
   RippleAlert,
+  StakeExposureRole,
   StakeExposureSpec,
   UserPriority,
   UserProfile,
@@ -24,8 +26,13 @@ import {
   PersistedThesisSnapshot,
   StorylineThread,
 } from './storylineEngine';
-import { matchScheduledCatalyst } from '../config/macroCalendar';
+import {
+  EconomicSurpriseExtraction,
+  matchScheduledCatalyst,
+  ReleasePhase,
+} from '../config/macroCalendar';
 import { mapPriorityToSectors } from './sectorMapping';
+import { linkConnectedEconomicEvents } from './economicLinker';
 
 export type CellForceDirection =
   | 'pressure'
@@ -94,6 +101,8 @@ export interface SynthesisCacheStatus {
   cachedHash: string | null;
 }
 
+export type MacroJurisdiction = 'US' | 'EU' | 'UK' | 'JP' | 'CN' | 'PK' | 'GLOBAL';
+
 export type MacroCompositeCode =
   | 'STAGFLATION_RISK'
   | 'POLICY_ERROR_RISK'
@@ -101,6 +110,7 @@ export type MacroCompositeCode =
   | 'GOLDILOCKS'
   | 'GROWTH_SCARE_DISINFLATION'
   | 'EMERGENCY_EASING_STRESS'
+  | 'DOLLAR_SQUEEZE_EM_TRANSMISSION'
   | 'NONE';
 
 export interface MacroCompositeAssessment {
@@ -110,6 +120,10 @@ export interface MacroCompositeAssessment {
   evidenceAccessions: string[];
   /** True when opposing signals amplify risk rather than cancelling out (e.g. Stagflation). */
   isNonCancellingTrap: boolean;
+  /** Primary economic jurisdiction where this composite state was detected (or 'GLOBAL' for cross-border). */
+  jurisdiction?: MacroJurisdiction;
+  /** Optional high-significance global macro backdrop accessions evaluated alongside user-routed items. */
+  backdropAccessions?: string[];
 }
 
 export interface WholePictureEventColumn {
@@ -127,6 +141,8 @@ export interface WholePictureEventColumn {
   /** True when routed as Prompt Interrupt despite muted (<1.25σ) live primary pricing. */
   unconfirmedInterruptFlag: boolean;
   releaseType: 'scheduled_release' | 'unscheduled_shock';
+  releasePhase?: ReleasePhase;
+  economicSurprise?: EconomicSurpriseExtraction | null;
   calendarName: string | null;
   archetypeCodes: string[];
   marketConfirmation: MarketConfirmationResult;
@@ -178,6 +194,16 @@ export interface CompoundInteraction {
   causalityNote: string;
 }
 
+/** Surfaces hidden cross-stake concentration when one macro shock hits >=2 of a user's 3 stakes simultaneously. */
+export interface SharedFactorStress {
+  factor: string;
+  affectedStakeSlots: Array<1 | 2 | 3>;
+  affectedStakeTitles: string[];
+  triggerAccessions: string[];
+  regimeAmplifier: string | null;
+  summary: string;
+}
+
 export interface PortfolioWholePicture {
   userId: string;
   profileLabel: string;
@@ -194,6 +220,8 @@ export interface PortfolioWholePicture {
   independentEvents: IndependentEventEntry[];
   matrixRows: StakeMatrixRow[];
   interactions: CompoundInteraction[];
+  sharedFactorStress?: SharedFactorStress[];
+  connectedEconomicChains?: EconomicEventLink[];
   activeStorylines: StorylineThread[];
   executiveWholePicture: string;
   independentCatalystDisclaimer: string;
@@ -202,7 +230,7 @@ export interface PortfolioWholePicture {
 }
 
 const KNOWN_TICKER_REGEX =
-  /\b(NVDA|AVGO|TSM|ASML|AMD|INTC|MSFT|AMZN|GOOGL|AAPL|META|LMT|RTX|NOC|JPM|BAC|GS|C|WFC|KRE|SPX|NDX|XAU|GLD|USO|CPER|UUP|TLT|DXY|VIX|BTC|ETH|SOL|US10Y|REAL10Y|EUR\/USD|USD\/JPY|GBP\/USD|USD\/PKR|EURUSD|USDJPY|USDPKR|BRENT|WTI|COPPER|KSE-100)\b/gi;
+  /\b(NVDA|AVGO|TSM|ASML|AMD|INTC|MSFT|AMZN|GOOGL|AAPL|META|LMT|RTX|NOC|JPM|BAC|GS|C|WFC|KRE|SPX|NDX|XAU|GLD|USO|CPER|UUP|TLT|DXY|VIX|BTC|ETH|SOL|US10Y|REAL10Y|HYG|LQD|NATGAS|EUR\/USD|USD\/JPY|GBP\/USD|USD\/PKR|EURUSD|USDJPY|USDPKR|BRENT|WTI|COPPER|KSE-100)\b/gi;
 
 const MANDATORY_INTELLIGENCE_BOUNDARY =
   'Intelligence only — neutral cross-event observation with two-sided channels. No investment, trading, allocation, or hedging recommendation is made or implied.';
@@ -240,10 +268,12 @@ export function resolveStakeExposureSpec(priority: UserPriority): Required<Stake
     inferredBenchmarks.add('BRENT');
     inferredBenchmarks.add('WTI');
   }
+  if (/\b(natural gas|natgas|lng|henry hub|ttf)\b/.test(lower)) inferredBenchmarks.add('NATGAS');
   if (/\b(copper|metals|industrial|mining)\b/.test(lower)) inferredBenchmarks.add('COPPER');
   if (/\b(jpy|yen|boj|carry|usdjpy)\b/.test(lower)) inferredBenchmarks.add('USDJPY');
   if (/\b(eur|euro|ecb|eurusd)\b/.test(lower)) inferredBenchmarks.add('EURUSD');
   if (/\b(dxy|dollar|funding|sovereign|em fx)\b/.test(lower)) inferredBenchmarks.add('DXY');
+  if (/\b(credit|high yield|hyg|junk|spread|leveraged|corporate bond)\b/.test(lower)) inferredBenchmarks.add('HYG');
   if (/\b(bank|banks|jpm|yield curve|fed|fomc|treasury|rates)\b/.test(lower)) inferredBenchmarks.add('US10Y');
   if (/\b(pakistan|pkr|sbp|kse|imf|cpec)\b/.test(lower)) inferredBenchmarks.add('USDPKR');
   if (/\b(bitcoin|btc|crypto|ethereum|stablecoin)\b/.test(lower)) inferredBenchmarks.add('BTC');
@@ -268,152 +298,359 @@ export function resolveStakeExposureSpec(priority: UserPriority): Required<Stake
   if (/\b(iran|hormuz|red sea|middle east|opec|saudi|gulf)\b/.test(lower)) inferredGeo.add('MENA');
   if (inferredGeo.size === 0) inferredGeo.add('GLOBAL');
 
+  let inferredRole: StakeExposureRole = 'long_asset';
+  if (explicit?.exposureRole) {
+    inferredRole = explicit.exposureRole;
+  } else if (/\b(short|inverse|bearish hedge|net short)\b/.test(lower)) {
+    inferredRole = 'short_asset';
+  } else if (/\b(importer|import bill|pakistan|logistics|diesel|ogra|freight|airlines|fuel cost)\b/.test(lower)) {
+    inferredRole = 'net_importer';
+  } else if (/\b(exporter|producer|upstream|e&p|mining|refiner|opec)\b/.test(lower)) {
+    inferredRole = 'net_exporter';
+  } else if (/\b(bank|banks|jpm|lender|money-center|net interest margin)\b/.test(lower)) {
+    inferredRole = 'rate_receiver';
+  } else if (/\b(borrower|reit|real estate|leveraged|refinancing|mortgage|debt service)\b/.test(lower)) {
+    inferredRole = 'rate_borrower';
+  }
+
   return {
     tickers: explicit?.tickers && explicit.tickers.length > 0 ? explicit.tickers : extractedTickers,
     benchmarks: Array.from(inferredBenchmarks).slice(0, 5),
     channels: Array.from(inferredChannels).slice(0, 4),
     geography: Array.from(inferredGeo).slice(0, 4),
     horizon: explicit?.horizon ?? 'swing',
+    exposureRole: inferredRole,
   };
 }
 
 /**
- * 2x2 Institutional Macro Composite State Detector (`Growth/Labor ↑/↓ × Inflation ↑/↓ × Policy Stance`).
- * Prevents naive +1/-1 cancellation when opposite-looking news items actually compound risk
- * (e.g., Hot Inflation + Rising Unemployment = STAGFLATION, NOT neutral "offsetting tension").
+ * Infers the primary economic jurisdiction of an event so domestic 2×2 macro states
+ * (e.g., US Stagflation vs. Pakistan Inflation) never falsely conflate unrelated economies.
  */
-export function detectMacroCompositeState(events: CentralPoolEvent[]): MacroCompositeAssessment {
-  const hotInflationIds: string[] = [];
-  const coolInflationIds: string[] = [];
-  const weakLaborGrowthIds: string[] = [];
-  const strongLaborGrowthIds: string[] = [];
-  const hawkishPolicyIds: string[] = [];
-  const dovishPolicyIds: string[] = [];
-  const creditStressIds: string[] = [];
+export function inferEventJurisdiction(event: CentralPoolEvent): MacroJurisdiction {
+  const headlineAndEvent = `${event.headline} ${event.sections?.event ?? ''}`.toLowerCase();
+  const regionLower = (event.region ?? '').toLowerCase();
+  const kwLower = (event.keywords ?? []).join(' ').toLowerCase();
+  const text = `${headlineAndEvent} ${kwLower}`;
+
+  if (/\b(pakistan|sbp|state bank of pakistan|ogra|pkr|kibor|kse-100|psx|islamabad|karachi|fbr|cpec)\b/.test(text) || /\bpakistan\b/.test(regionLower)) {
+    return 'PK';
+  }
+  if (/\b(bank of japan|boj|jgb|tokyo|japan|yen|usdjpy|usd\/jpy|ueda)\b/.test(text) || /\bjapan\b/.test(regionLower)) {
+    return 'JP';
+  }
+  if (/\b(pboc|china|chinese|beijing|yuan|cny|shanghai|shenzhen)\b/.test(text) || /\bchina\b/.test(regionLower)) {
+    return 'CN';
+  }
+  if (/\b(ecb|european central bank|eurozone|euro area|bund|lagarde|hicp|german|france|italy)\b/.test(text) || /\beuro/.test(regionLower)) {
+    return 'EU';
+  }
+  if (/\b(bank of england|boe|gilt|uk|britain|british|sterling|gbp|bailey|ons)\b/.test(text) || /\b(uk|united kingdom)\b/.test(regionLower)) {
+    return 'UK';
+  }
+  if (/\b(u\.s\.|us\b|united states|federal reserve|fomc|powell|bls|bea|nonfarm|non-farm|treasury|us10y|us2y|cpi|pce|ism|nasdaq|s&p|wall street|sec)\b/.test(text) || /\b(us|united states|north america)\b/.test(regionLower)) {
+    return 'US';
+  }
+  return 'GLOBAL';
+}
+
+interface JurisdictionSignalBucket {
+  hotInflationIds: string[];
+  coolInflationIds: string[];
+  weakLaborGrowthIds: string[];
+  strongLaborGrowthIds: string[];
+  hawkishPolicyIds: string[];
+  dovishPolicyIds: string[];
+  creditStressIds: string[];
+  emFxStressIds: string[];
+}
+
+function emptyBucket(): JurisdictionSignalBucket {
+  return {
+    hotInflationIds: [],
+    coolInflationIds: [],
+    weakLaborGrowthIds: [],
+    strongLaborGrowthIds: [],
+    hawkishPolicyIds: [],
+    dovishPolicyIds: [],
+    creditStressIds: [],
+    emFxStressIds: [],
+  };
+}
+
+/**
+ * Jurisdiction-Aware 2×2 Institutional Macro Composite State Detector
+ * (`Growth/Labor ↑/↓ × Inflation ↑/↓ × Policy Stance × Credit Stress` per economy + cross-border spillover).
+ * - Driven by classified archetypes, structured numeric economic surprises, AND negation-stripped lexical signals.
+ * - Excludes pre-release preview/consensus articles so an upcoming print never triggers Stagflation prematurely.
+ * - Prevents cross-country false positives (e.g., Pakistan inflation + US payrolls will NOT fire domestic Stagflation).
+ */
+export function detectMacroCompositeState(
+  events: CentralPoolEvent[],
+  options?: { backdropAccessions?: string[] }
+): MacroCompositeAssessment {
+  const buckets = new Map<MacroJurisdiction, JurisdictionSignalBucket>();
+  const getBucket = (jur: MacroJurisdiction): JurisdictionSignalBucket => {
+    let b = buckets.get(jur);
+    if (!b) {
+      b = emptyBucket();
+      buckets.set(jur, b);
+    }
+    return b;
+  };
 
   for (const ev of events) {
     const raw = `${ev.headline} ${ev.sections?.event ?? ''}`;
+    const cal = matchScheduledCatalyst(raw);
+    // Preview articles describe an upcoming release — never let pre-release chatter fire a realized macro regime trap
+    if (cal.releasePhase === 'preview_or_consensus') continue;
+
     const t = stripNegatedAbsenceClauses(raw).replace(
-      /\b(?:no|not|avoids?|averted|prevented|without)\s+(?:a\s+|an\s+|any\s+)?(?:recession|default|bank failure|credit stress|deposit run|turmoil|liquidity crunch|inflation|rate hike)\b/gi,
+      /\b(?:no|not|avoids?|averted|prevented|without)\s+(?:a\s+|an\s+|any\s+)?(?:recession|default|bank failure|credit stress|deposit run|turmoil|liquidity crunch|inflation|rate hike|stagflation)\b/gi,
       ' '
     );
+    const jur = inferEventJurisdiction(ev);
+    const bucket = getBucket(jur);
+    const archCodes = new Set(classifyEventArchetypes(ev).map((m) => m.archetype.code));
+    const surprise = cal.economicSurprise;
+
+    const isHotInflationBySurprise =
+      surprise !== null &&
+      surprise.direction === 'beat_or_hotter' &&
+      ['CPI', 'Core CPI', 'PCE', 'Core PCE'].includes(surprise.metric);
+    const isCoolInflationBySurprise =
+      surprise !== null &&
+      surprise.direction === 'miss_or_cooler' &&
+      ['CPI', 'Core CPI', 'PCE', 'Core PCE'].includes(surprise.metric);
+    const isWeakLaborBySurprise =
+      surprise !== null &&
+      ((surprise.direction === 'miss_or_cooler' && ['NFP', 'PMI', 'GDP'].includes(surprise.metric)) ||
+        (surprise.direction === 'beat_or_hotter' && surprise.metric === 'Unemployment Rate'));
+    const isStrongLaborBySurprise =
+      surprise !== null &&
+      ((surprise.direction === 'beat_or_hotter' && ['NFP', 'PMI', 'GDP'].includes(surprise.metric)) ||
+        (surprise.direction === 'miss_or_cooler' && surprise.metric === 'Unemployment Rate'));
+    const isHawkishBySurprise =
+      surprise !== null && surprise.metric === 'Policy Rate' && surprise.direction === 'beat_or_hotter';
+    const isDovishBySurprise =
+      surprise !== null && surprise.metric === 'Policy Rate' && surprise.direction === 'miss_or_cooler';
+
     if (
-      /\b(hotter cpi|hot cpi|sticky inflation|inflation accelerates|inflation stalls|inflation rebounds|inflation rises|core cpi above|core pce above|prices paid surges?|oil price shock|high inflation)\b/i.test(t)
+      isHotInflationBySurprise ||
+      /\b(hotter cpi|hot cpi|sticky inflation|inflation accelerates|inflation stalls|inflation rebounds|inflation rises|core cpi above|core pce above|prices paid surges?|oil price shock|high inflation|inflation surges?)\b/i.test(t)
     ) {
-      hotInflationIds.push(ev.accessionCode);
+      bucket.hotInflationIds.push(ev.accessionCode);
     }
     if (
-      /\b(cooler cpi|cooling inflation|disinflation|inflation falls|inflation eases|cpi below forecast|pce slows)\b/i.test(t)
+      isCoolInflationBySurprise ||
+      /\b(cooler cpi|cooling inflation|disinflation|inflation falls|inflation eases|cpi below forecast|pce slows|inflation cools)\b/i.test(t)
     ) {
-      coolInflationIds.push(ev.accessionCode);
+      bucket.coolInflationIds.push(ev.accessionCode);
     }
     if (
+      isWeakLaborBySurprise ||
       /\b(unemployment rises|unemployment jumps|unemployment spikes|low employment|weak payrolls|payrolls miss|jobs miss|jobless claims surge|layoffs surge|pmi contraction|falls below 50|gdp contracts|recession|hiring stalls|labor market weakens|weak employment)\b/i.test(t)
     ) {
-      weakLaborGrowthIds.push(ev.accessionCode);
+      bucket.weakLaborGrowthIds.push(ev.accessionCode);
     }
     if (
+      isStrongLaborBySurprise ||
       /\b(strong payrolls|payrolls beat|jobs beat|unemployment falls|gdp beats|retail sales beat|pmi expansion|robust demand|strong hiring|booming labor)\b/i.test(t)
     ) {
-      strongLaborGrowthIds.push(ev.accessionCode);
+      bucket.strongLaborGrowthIds.push(ev.accessionCode);
     }
     if (
+      isHawkishBySurprise ||
+      archCodes.has('MACRO.CB.FED_HAWKISH_SURPRISE') ||
       /\b(hawkish|rate hike|interest rate increase|higher for longer|balance-sheet normalization|quantitative tightening|tightens policy)\b/i.test(t)
     ) {
-      hawkishPolicyIds.push(ev.accessionCode);
+      bucket.hawkishPolicyIds.push(ev.accessionCode);
     }
     if (
+      isDovishBySurprise ||
+      archCodes.has('MACRO.CB.FED_DOVISH_PIVOT') ||
       /\b(rate cut|dovish pivot|emergency liquidity facility|liquidity facility|quantitative easing|cuts interest rate)\b/i.test(t)
     ) {
-      dovishPolicyIds.push(ev.accessionCode);
+      bucket.dovishPolicyIds.push(ev.accessionCode);
     }
     if (
+      archCodes.has('MICRO.BANKS.CREDIT_STRESS_NIM') ||
+      archCodes.has('MKT.CREDIT.HY_SPREAD_DEFAULT_WAVE') ||
+      archCodes.has('MACRO.LIQUIDITY.SOVEREIGN_STRESS') ||
       /\b(bank failure|credit stress|default wave|deposit run|cre losses|sovereign stress|turmoil|liquidity crunch|chapter 11|systemic credit|margin call|forced liquidation|spread widening|high-yield stress|sovereign downgrade)\b/i.test(t)
     ) {
-      creditStressIds.push(ev.accessionCode);
+      bucket.creditStressIds.push(ev.accessionCode);
+    }
+    if (
+      archCodes.has('FX.EM.SOVEREIGN_DEVALUATION_IMF') ||
+      (jur === 'PK' && /\b(devaluation|fx reserves|imf|pkr falls|rupee slides|external financing|eurobond|rollover)\b/i.test(t)) ||
+      /\b(capital outflow|currency crisis|sovereign default|fx reserve drawdown|imf bailout)\b/i.test(t)
+    ) {
+      bucket.emFxStressIds.push(ev.accessionCode);
     }
   }
 
   const uniq = (arr: string[]) => Array.from(new Set(arr));
-
-  // 1. STAGFLATION: Hot Inflation + Weak Employment/Growth (NON-CANCELLING TRAP!)
-  if (hotInflationIds.length > 0 && weakLaborGrowthIds.length > 0) {
+  const backdropSet = new Set(options?.backdropAccessions ?? []);
+  const attachMeta = (
+    base: Omit<MacroCompositeAssessment, 'jurisdiction' | 'backdropAccessions'>,
+    jurisdiction: MacroJurisdiction
+  ): MacroCompositeAssessment => {
+    const usedBackdrop = base.evidenceAccessions.filter((a) => backdropSet.has(a));
     return {
-      code: 'STAGFLATION_RISK',
-      label: 'Stagflation Cross-Current (Non-Cancelling)',
-      explanation:
-        'Concurrent elevated inflation and weakening employment/growth signals do NOT cancel out — central banks face a dual-mandate constraint where easing risks de-anchoring inflation while tightening deepens growth drag, often pressuring both equities and long-duration bonds simultaneously.',
-      evidenceAccessions: uniq([...hotInflationIds, ...weakLaborGrowthIds]),
-      isNonCancellingTrap: true,
+      ...base,
+      jurisdiction,
+      ...(usedBackdrop.length > 0 ? { backdropAccessions: usedBackdrop } : {}),
     };
+  };
+
+  // Evaluate domestic 2×2 macro states per jurisdiction (never mixing e.g. PK inflation with US payrolls).
+  // Any untagged 'GLOBAL' item may pair with a jurisdiction only if the other leg is present.
+  const globalBucket = buckets.get('GLOBAL') ?? emptyBucket();
+  const evalJurisdictions: MacroJurisdiction[] = ['US', 'EU', 'UK', 'JP', 'CN', 'PK', 'GLOBAL'];
+
+  // Priority order: Non-cancelling traps first across all jurisdictions, then directional regimes
+  for (const jur of evalJurisdictions) {
+    const b = buckets.get(jur);
+    if (!b) continue;
+    const hotInf = jur === 'GLOBAL' ? b.hotInflationIds : [...b.hotInflationIds, ...globalBucket.hotInflationIds];
+    const weakLab = jur === 'GLOBAL' ? b.weakLaborGrowthIds : [...b.weakLaborGrowthIds, ...globalBucket.weakLaborGrowthIds];
+    const dovPol = jur === 'GLOBAL' ? b.dovishPolicyIds : [...b.dovishPolicyIds, ...globalBucket.dovishPolicyIds];
+    const hawkPol = jur === 'GLOBAL' ? b.hawkishPolicyIds : [...b.hawkishPolicyIds, ...globalBucket.hawkishPolicyIds];
+    const credStr = jur === 'GLOBAL' ? b.creditStressIds : [...b.creditStressIds, ...globalBucket.creditStressIds];
+    const jurTag = jur === 'GLOBAL' ? '' : ` [${jur}]`;
+
+    // 1. STAGFLATION: Hot Inflation + Weak Employment/Growth (NON-CANCELLING TRAP!)
+    if (hotInf.length > 0 && weakLab.length > 0 && (b.hotInflationIds.length > 0 || b.weakLaborGrowthIds.length > 0)) {
+      return attachMeta(
+        {
+          code: 'STAGFLATION_RISK',
+          label: `Stagflation Cross-Current${jurTag} (Non-Cancelling)`,
+          explanation:
+            `Concurrent elevated inflation and weakening employment/growth signals${jurTag} do NOT cancel out — central banks face a dual-mandate constraint where easing risks de-anchoring inflation while tightening deepens growth drag, often pressuring both equities and long-duration bonds simultaneously.`,
+          evidenceAccessions: uniq([...hotInf, ...weakLab]),
+          isNonCancellingTrap: true,
+        },
+        jur
+      );
+    }
+
+    // 2. EMERGENCY EASING UNDER CREDIT STRESS
+    if (dovPol.length > 0 && credStr.length > 0 && (b.dovishPolicyIds.length > 0 || b.creditStressIds.length > 0)) {
+      return attachMeta(
+        {
+          code: 'EMERGENCY_EASING_STRESS',
+          label: `Crisis / Liquidity Backstop Regime${jurTag}`,
+          explanation:
+            `Dovish liquidity action coincides with active credit/sovereign stress${jurTag} — unlike benign disinflation rate cuts, emergency easing often accompanies near-term equity volatility, bank NIM compression, and flight-to-quality flows before liquidity stabilizes.`,
+          evidenceAccessions: uniq([...dovPol, ...credStr]),
+          isNonCancellingTrap: true,
+        },
+        jur
+      );
+    }
+
+    // 3. POLICY-ERROR RISK: Hawkish Central Bank + Weak Growth/Labor
+    if (hawkPol.length > 0 && weakLab.length > 0 && (b.hawkishPolicyIds.length > 0 || b.weakLaborGrowthIds.length > 0)) {
+      return attachMeta(
+        {
+          code: 'POLICY_ERROR_RISK',
+          label: `Tightening Into Slowdown${jurTag} (Policy-Error Risk)`,
+          explanation:
+            `Hawkish policy signals coincide with softening labor/growth data${jurTag} — markets frequently price flatter/inverted yield curves (front-end sticky, long-end falling on growth caution) and cyclical equity pressure.`,
+          evidenceAccessions: uniq([...hawkPol, ...weakLab]),
+          isNonCancellingTrap: true,
+        },
+        jur
+      );
+    }
   }
 
-  // 2. EMERGENCY EASING UNDER CREDIT STRESS
-  if (dovishPolicyIds.length > 0 && creditStressIds.length > 0) {
-    return {
-      code: 'EMERGENCY_EASING_STRESS',
-      label: 'Crisis / Liquidity Backstop Regime',
-      explanation:
-        'Dovish liquidity action coincides with active credit/sovereign stress — unlike benign disinflation rate cuts, emergency easing often accompanies near-term equity volatility, bank NIM compression, and flight-to-quality flows before liquidity stabilizes.',
-      evidenceAccessions: uniq([...dovishPolicyIds, ...creditStressIds]),
-      isNonCancellingTrap: true,
-    };
+  // 4. CROSS-BORDER SPILLOVER: US Hawkish/Hot Inflation + EM/Pakistan FX or Sovereign Stress
+  const usBucket = buckets.get('US') ?? emptyBucket();
+  const usTighteningIds = uniq([...usBucket.hawkishPolicyIds, ...usBucket.hotInflationIds]);
+  const emStressIds = uniq([
+    ...(buckets.get('PK')?.emFxStressIds ?? []),
+    ...(buckets.get('PK')?.creditStressIds ?? []),
+    ...(buckets.get('GLOBAL')?.emFxStressIds ?? []),
+  ]);
+  if (usTighteningIds.length > 0 && emStressIds.length > 0) {
+    return attachMeta(
+      {
+        code: 'DOLLAR_SQUEEZE_EM_TRANSMISSION',
+        label: 'Cross-Border Dollar Squeeze → EM / Sovereign FX Transmission',
+        explanation:
+          'US hawkish rate/inflation pressure coincides with emerging-market / Pakistan external-balance or FX reserve stress — tighter dollar liquidity widens sovereign spreads, raises USD debt-service costs, and constrains domestic central-bank easing space.',
+        evidenceAccessions: uniq([...usTighteningIds, ...emStressIds]),
+        isNonCancellingTrap: true,
+      },
+      'GLOBAL'
+    );
   }
 
-  // 3. POLICY-ERROR RISK: Hawkish Central Bank + Weak Growth/Labor
-  if (hawkishPolicyIds.length > 0 && weakLaborGrowthIds.length > 0) {
-    return {
-      code: 'POLICY_ERROR_RISK',
-      label: 'Tightening Into Slowdown (Policy-Error Risk)',
-      explanation:
-        'Hawkish policy signals coincide with softening labor/growth data — markets frequently price flatter/inverted yield curves (front-end sticky, long-end falling on growth caution) and cyclical equity pressure.',
-      evidenceAccessions: uniq([...hawkishPolicyIds, ...weakLaborGrowthIds]),
-      isNonCancellingTrap: true,
-    };
-  }
+  // Non-trap directional 2×2 regimes per jurisdiction
+  for (const jur of evalJurisdictions) {
+    const b = buckets.get(jur);
+    if (!b) continue;
+    const hotInf = jur === 'GLOBAL' ? b.hotInflationIds : [...b.hotInflationIds, ...globalBucket.hotInflationIds];
+    const coolInf = jur === 'GLOBAL' ? b.coolInflationIds : [...b.coolInflationIds, ...globalBucket.coolInflationIds];
+    const strongLab = jur === 'GLOBAL' ? b.strongLaborGrowthIds : [...b.strongLaborGrowthIds, ...globalBucket.strongLaborGrowthIds];
+    const weakLab = jur === 'GLOBAL' ? b.weakLaborGrowthIds : [...b.weakLaborGrowthIds, ...globalBucket.weakLaborGrowthIds];
+    const jurTag = jur === 'GLOBAL' ? '' : ` [${jur}]`;
 
-  // 4. REFLATION / OVERHEAT
-  if (hotInflationIds.length > 0 && strongLaborGrowthIds.length > 0) {
-    return {
-      code: 'REFLATION_OVERHEAT',
-      label: 'Reflation / Overheating Impulse',
-      explanation:
-        'Strong growth/labor alongside firm inflation supports nominal revenues and cyclical commodities/banks while keeping upward pressure on sovereign yields, DXY, and duration-heavy equity multiples.',
-      evidenceAccessions: uniq([...hotInflationIds, ...strongLaborGrowthIds]),
-      isNonCancellingTrap: false,
-    };
-  }
+    // 5. REFLATION / OVERHEAT
+    if (hotInf.length > 0 && strongLab.length > 0 && (b.hotInflationIds.length > 0 || b.strongLaborGrowthIds.length > 0)) {
+      return attachMeta(
+        {
+          code: 'REFLATION_OVERHEAT',
+          label: `Reflation / Overheating Impulse${jurTag}`,
+          explanation:
+            `Strong growth/labor alongside firm inflation${jurTag} supports nominal revenues and cyclical commodities/banks while keeping upward pressure on sovereign yields, DXY, and duration-heavy equity multiples.`,
+          evidenceAccessions: uniq([...hotInf, ...strongLab]),
+          isNonCancellingTrap: false,
+        },
+        jur
+      );
+    }
 
-  // 5. GOLDILOCKS
-  if (coolInflationIds.length > 0 && strongLaborGrowthIds.length > 0) {
-    return {
-      code: 'GOLDILOCKS',
-      label: 'Disinflation + Resilient Growth',
-      explanation:
-        'Cooling inflation paired with resilient employment allows policy flexibility without immediate recession stress — historically supportive for both duration equities and broad risk assets, subject to starting valuations.',
-      evidenceAccessions: uniq([...coolInflationIds, ...strongLaborGrowthIds]),
-      isNonCancellingTrap: false,
-    };
-  }
+    // 6. GOLDILOCKS
+    if (coolInf.length > 0 && strongLab.length > 0 && (b.coolInflationIds.length > 0 || b.strongLaborGrowthIds.length > 0)) {
+      return attachMeta(
+        {
+          code: 'GOLDILOCKS',
+          label: `Disinflation + Resilient Growth${jurTag}`,
+          explanation:
+            `Cooling inflation paired with resilient employment${jurTag} allows policy flexibility without immediate recession stress — historically supportive for both duration equities and broad risk assets, subject to starting valuations.`,
+          evidenceAccessions: uniq([...coolInf, ...strongLab]),
+          isNonCancellingTrap: false,
+        },
+        jur
+      );
+    }
 
-  // 6. GROWTH SCARE / DISINFLATION
-  if (coolInflationIds.length > 0 && weakLaborGrowthIds.length > 0) {
-    return {
-      code: 'GROWTH_SCARE_DISINFLATION',
-      label: 'Disinflationary Slowdown / Growth Scare',
-      explanation:
-        'Cooling inflation driven by weakening demand typically supports sovereign bonds/Gold (lower yields) while weighing on cyclical commodities (Copper, Crude) and economically sensitive financials.',
-      evidenceAccessions: uniq([...coolInflationIds, ...weakLaborGrowthIds]),
-      isNonCancellingTrap: false,
-    };
+    // 7. GROWTH SCARE / DISINFLATION
+    if (coolInf.length > 0 && weakLab.length > 0 && (b.coolInflationIds.length > 0 || b.weakLaborGrowthIds.length > 0)) {
+      return attachMeta(
+        {
+          code: 'GROWTH_SCARE_DISINFLATION',
+          label: `Disinflationary Slowdown / Growth Scare${jurTag}`,
+          explanation:
+            `Cooling inflation driven by weakening demand${jurTag} typically supports sovereign bonds/Gold (lower yields) while weighing on cyclical commodities (Copper, Crude) and economically sensitive financials.`,
+          evidenceAccessions: uniq([...coolInf, ...weakLab]),
+          isNonCancellingTrap: false,
+        },
+        jur
+      );
+    }
   }
 
   return {
     code: 'NONE',
     label: 'No Composite Macro Regime Conflict',
-    explanation: 'No simultaneous 2×2 growth-vs-inflation macro combination detected across active routed events.',
+    explanation: 'No simultaneous same-economy 2×2 growth-vs-inflation macro combination or cross-border dollar squeeze detected across active routed events.',
     evidenceAccessions: [],
     isNonCancellingTrap: false,
+    jurisdiction: 'GLOBAL',
   };
 }
 
@@ -428,7 +665,8 @@ function classifyStakeCellForce(
   event: CentralPoolEvent,
   priority: UserPriority,
   spec: Required<StakeExposureSpec>,
-  ownEventRipples: RippleAlert[]
+  ownEventRipples: RippleAlert[],
+  marketRegime?: MarketRegimeSnapshot | null
 ): StakeEventCell {
   const eventText = stripRegulatorBypassForMatrix(
     [
@@ -535,16 +773,38 @@ function classifyStakeCellForce(
   let hasPressure = effectiveHeadwindHits.length > 0;
   let hasSupport = tailwindHits.length > 0 || hasReversalOrRelief;
 
-  // Asset-class & FX-pair polarity overrides (grounded in real market mechanics)
+  // Active macro regime flags for regime-conditional sector sensitivity flips
+  const activeRegimeSet = new Set<MarketRegimeTag>(
+    marketRegime?.active_regimes && marketRegime.active_regimes.length > 0
+      ? marketRegime.active_regimes
+      : marketRegime?.regime_tag
+        ? [marketRegime.regime_tag]
+        : []
+  );
+  const isInflationRatesRegime =
+    activeRegimeSet.has('RATES_REPRICING') || (marketRegime?.breakeven_10y ?? 0) >= 2.45;
+  const isInvertedCreditStress =
+    activeRegimeSet.has('CURVE_INVERSION') && activeRegimeSet.has('CREDIT_SPREAD_WIDENING');
+  const isRiskOffVolRegime =
+    activeRegimeSet.has('VOLATILITY_SPIKE') || activeRegimeSet.has('NASDAQ_STEEP_DRAWDOWN_7D');
+
+  // Asset-class, FX-pair & regime-conditional polarity overrides (grounded in real market mechanics)
   const stakeLower = `${priority.focusTitle} ${priority.exposureContext}`.toLowerCase();
   const isDxyStake = /\b(dxy|dollar index|usd funding|greenback)\b/.test(stakeLower);
   const isUsdJpyStake = /\b(usd\/jpy|usdjpy|yen carry)\b/.test(stakeLower);
   const isEurUsdStake = /\b(eur\/usd|eurusd|transatlantic rate)\b/.test(stakeLower);
-  const isBankStake = /\b(bank|banks|jpm|bac|gs|kre|money-center)\b/.test(stakeLower);
+  const isBankStake = /\b(bank|banks|jpm|bac|gs|kre|money-center)\b/.test(stakeLower) || spec.exposureRole === 'rate_receiver';
+  const isTechSemiStake = /\b(semis|semiconductors|nvidia|nvda|nasdaq|ndx|tech|ai|cloud|hyperscaler)\b/.test(stakeLower);
   const isGoldSafeHaven = /\b(gold|xau|bullion|defense|lockheed|rtx|treasury)\b/.test(stakeLower);
-  const isCrudeStake = /\b(crude|brent|wti|oil|energy|opec)\b/.test(stakeLower) && !/\b(pakistan|logistics|diesel|ogra|freight)\b/.test(stakeLower);
-  const isEnergyImporter = /\b(pakistan|logistics|diesel|ogra|freight|airlines)\b/.test(stakeLower);
+  const isCrudeStake =
+    (/\b(crude|brent|wti|oil|energy|opec)\b/.test(stakeLower) && !/\b(pakistan|logistics|diesel|ogra|freight)\b/.test(stakeLower)) ||
+    spec.exposureRole === 'net_exporter';
+  const isEnergyImporter =
+    /\b(pakistan|logistics|diesel|ogra|freight|airlines)\b/.test(stakeLower) ||
+    spec.exposureRole === 'net_importer';
   const isCryptoStake = /\b(bitcoin|btc|ethereum|eth|crypto|digital asset|stablecoin)\b/.test(stakeLower);
+
+  let regimeModifierNote = '';
 
   if (isDxyStake) {
     if (isHawkishFed) {
@@ -571,7 +831,11 @@ function classifyStakeCellForce(
       hasSupport = false;
     }
   } else if (isBankStake) {
-    if (isDovishFed && isCreditCrisis) {
+    if (isInvertedCreditStress && (isHawkishFed || isCreditCrisis || hasWordPhrase(eventText, 'spread') || hasWordPhrase(eventText, 'credit'))) {
+      hasPressure = true;
+      hasSupport = false;
+      regimeModifierNote = ' [inverted curve + widening spreads]';
+    } else if (isDovishFed && isCreditCrisis) {
       hasPressure = true; // Emergency rate cuts during stress compress NIM + signal credit losses
       hasSupport = true;  // Liquidity backstop provides partial funding stabilization
     } else if (isHawkishFed && !isCreditCrisis) {
@@ -582,11 +846,21 @@ function classifyStakeCellForce(
     const geoStress = ['war risk', 'turmoil', 'threatens', 'shutdown', 'escalation', 'sanctions', 'blockade'].some((p) =>
       hasWordPhrase(eventText, p)
     );
-    const higherRealYield = isHawkishFed || hasWordPhrase(eventText, 'real yield') || hasWordPhrase(eventText, 'higher for longer');
+    const impliedRealYield =
+      marketRegime?.us10y_yield != null && marketRegime?.breakeven_10y != null
+        ? marketRegime.us10y_yield - marketRegime.breakeven_10y
+        : null;
+    const higherRealYield =
+      isHawkishFed ||
+      hasWordPhrase(eventText, 'real yield') ||
+      hasWordPhrase(eventText, 'higher for longer') ||
+      (activeRegimeSet.has('RATES_REPRICING') &&
+        ((impliedRealYield !== null && impliedRealYield >= 2.0) || (marketRegime?.us10y_change_bps ?? 0) >= 8));
     const lowerRealYield = isDovishFed || ['cooler cpi', 'disinflation', 'central bank buying', 'reserve'].some((p) => hasWordPhrase(eventText, p));
     if (geoStress) {
       hasSupport = true; // Safe-haven bid
-      hasPressure = higherRealYield; // Only pressure if real yields also push higher
+      hasPressure = higherRealYield; // Two-sided when real yields are simultaneously surging
+      if (higherRealYield) regimeModifierNote = ' [real-yield drag vs haven bid]';
     } else if (lowerRealYield && !higherRealYield) {
       hasSupport = true;
       hasPressure = false;
@@ -596,7 +870,7 @@ function classifyStakeCellForce(
     }
   } else if (isCrudeStake) {
     const sanctionsReliefOrGlut =
-      /\b(removes .*tankers?|lifted sanctions|surplus|inventory build|demand slowdown|scrapping)\b/i.test(eventText);
+      /\b(removes .*tankers?|lifted sanctions|surplus|inventory build|demand slowdown|recession|scrapping)\b/i.test(eventText);
     const supplyTight = ['hormuz', 'war risk', 'opec cut', 'output cut', 'seizure', 'supply disruption'].some((p) =>
       hasWordPhrase(eventText, p)
     );
@@ -608,9 +882,15 @@ function classifyStakeCellForce(
       hasPressure = false;
     }
   } else if (isEnergyImporter) {
+    const supplyTight = ['hormuz', 'war risk', 'opec cut', 'output cut', 'seizure', 'supply disruption', 'crude surge', 'oil surge'].some((p) =>
+      hasWordPhrase(eventText, p)
+    );
     if (/\b(removes .*tankers?|lifted sanctions|price fall|surplus|scrapping)\b/i.test(eventText)) {
-      hasSupport = true; // Lower crude/freight eases Pakistan import bill & diesel costs
+      hasSupport = true; // Lower crude/freight eases net-importer bill & diesel costs
       hasPressure = false;
+    } else if (supplyTight) {
+      hasPressure = true; // Supply tightening raises landed energy import bill
+      hasSupport = false;
     }
   } else if (isCryptoStake) {
     const cryptoHeadwind = /\b(etf outflow|redemptions?|hack|exploit|depeg|insolvency|enforcement|withdrawal halt|liquidation)\b/i.test(eventText);
@@ -621,26 +901,43 @@ function classifyStakeCellForce(
     } else if (cryptoTailwind && !cryptoHeadwind) {
       hasSupport = true;
       hasPressure = false;
+    } else if (isRiskOffVolRegime && (isHawkishFed || hasPressure)) {
+      hasPressure = true;
+      regimeModifierNote = ' [risk-off Nasdaq correlation]';
     }
+  }
+
+  // Tech / duration regime amplifier under inflation-led rates repricing
+  if (isTechSemiStake && isInflationRatesRegime && (isHawkishFed || hasWordPhrase(eventText, 'hotter cpi') || hasWordPhrase(eventText, 'sticky inflation'))) {
+    hasPressure = true;
+    regimeModifierNote = ' [inflation-led duration pressure]';
+  }
+
+  // Explicit short_asset role inverts clean one-sided polarity
+  if (spec.exposureRole === 'short_asset' && hasPressure !== hasSupport) {
+    const prevPressure = hasPressure;
+    hasPressure = hasSupport;
+    hasSupport = prevPressure;
+    regimeModifierNote = `${regimeModifierNote} [short exposure]`;
   }
 
   let force: CellForceDirection;
   let mechanismLabel: string;
   if (hasPressure && hasSupport) {
     force = 'two_sided';
-    mechanismLabel = `Mixed channels (${(effectiveHeadwindHits[0] ?? 'pressure').slice(0, 18)} vs ${(tailwindHits[0] ?? 'support').slice(0, 18)})`;
+    mechanismLabel = `Mixed channels (${(effectiveHeadwindHits[0] ?? 'pressure').slice(0, 18)} vs ${(tailwindHits[0] ?? 'support').slice(0, 18)})${regimeModifierNote}`;
   } else if (hasPressure) {
     force = 'pressure';
     mechanismLabel =
-      archDirectHit || matchedTerms.length > 0
+      (archDirectHit || matchedTerms.length > 0
         ? `Direct pressure (${(matchedTerms[0] ?? effectiveHeadwindHits[0] ?? 'macro').slice(0, 24)})`
-        : 'Indirect cross-asset pressure';
+        : 'Indirect cross-asset pressure') + regimeModifierNote;
   } else if (hasSupport) {
     force = 'supportive';
     mechanismLabel =
-      archDirectHit || matchedTerms.length > 0
+      (archDirectHit || matchedTerms.length > 0
         ? `Supportive / upward (${(matchedTerms[0] ?? tailwindHits[0] ?? 'relief').slice(0, 24)})`
-        : 'Indirect stabilizing spillover';
+        : 'Indirect stabilizing spillover') + regimeModifierNote;
   } else {
     // Unpolarized match: NEVER default to 'two_sided' when neither pressure nor support is evidenced
     force = archDirectHit || matchedTerms.length > 0 ? 'watch' : 'indirect_ripple';
@@ -733,6 +1030,11 @@ export function buildPortfolioWholePicture(params: {
     marketRegime?.us10y_yield != null
       ? `US10Y ${marketRegime.us10y_yield}%${marketRegime.us10y_change_bps != null ? ` (${marketRegime.us10y_change_bps >= 0 ? '+' : ''}${marketRegime.us10y_change_bps}bps)` : ''}`
       : null,
+    marketRegime?.curve_2s10s_bps != null
+      ? `2s10s ${marketRegime.curve_2s10s_bps >= 0 ? '+' : ''}${marketRegime.curve_2s10s_bps}bps`
+      : null,
+    marketRegime?.breakeven_10y != null ? `10Y BE ${marketRegime.breakeven_10y}%` : null,
+    marketRegime?.hy_oas_bps != null ? `HY OAS ${marketRegime.hy_oas_bps}bps` : null,
     marketRegime?.vix != null ? `VIX ${marketRegime.vix}` : null,
     marketRegime?.dxy != null ? `DXY ${marketRegime.dxy}` : null,
     marketRegime?.nasdaq_1d_pct != null
@@ -751,10 +1053,90 @@ export function buildPortfolioWholePicture(params: {
       ? `${regimeLabelStr} (${regimeNoteParts.join(' · ')})`
       : `${regimeLabelStr} (live benchmark deltas unavailable)`;
 
-  // 2x2 Institutional Macro Composite detection across the persona's active events + recent top pool context
+  const stakeSpecs = profile.priorities.map((p) => resolveStakeExposureSpec(p));
+
+  // Build read-only macro backdrop context (<=48h, severity >= 78, matching user geo or US/GLOBAL)
+  // so cap-suppressed systemic macro prints still inform the 2×2 composite without altering user daily caps.
+  const userGeoSet = new Set<string>(stakeSpecs.flatMap((s) => s.geography));
+  const referenceMs =
+    selectedEvents.length > 0
+      ? Math.max(...selectedEvents.map((e) => new Date(e.timestamp).getTime()).filter(Number.isFinite), nowMs)
+      : nowMs;
+  const macroBackdropEvents =
+    selectedEvents.length > 0
+      ? poolEvents
+          .filter((pev) => {
+            if (seenIds.has(pev.id) || pev.globalSignificance < 78) return false;
+            const pevMs = new Date(pev.timestamp).getTime();
+            if (!Number.isFinite(pevMs) || Math.abs(referenceMs - pevMs) > 48 * 60 * 60 * 1000) {
+              return false;
+            }
+            const jur = inferEventJurisdiction(pev);
+            const geoMatches =
+              jur === 'GLOBAL' ||
+              jur === 'US' ||
+              userGeoSet.has(jur) ||
+              (userGeoSet.has('EU/UK') && (jur === 'EU' || jur === 'UK'));
+            if (!geoMatches) return false;
+            const archs = classifyEventArchetypes(pev);
+            if (
+              archs.some(
+                (a) =>
+                  a.archetype.code.startsWith('MACRO.') ||
+                  a.archetype.code === 'PK.MACRO.IMF_SBP_POLICY' ||
+                  a.archetype.code === 'FX.EM.SOVEREIGN_DEVALUATION_IMF'
+              )
+            ) {
+              return true;
+            }
+            const cal = matchScheduledCatalyst(`${pev.headline} ${pev.sections?.event ?? ''}`);
+            return (
+              cal.releaseType === 'scheduled_release' &&
+              cal.releasePhase === 'actual_release' &&
+              cal.matchedCalendar?.impactLevel === 'high'
+            );
+          })
+          .slice(0, 4)
+      : [];
+
+  // Jurisdiction-aware 2x2 Institutional Macro Composite detection across active events + read-only macro backdrop
   const macroComposite = detectMacroCompositeState(
-    selectedEvents.length > 0 ? selectedEvents : poolEvents.slice(0, 10)
+    selectedEvents.length > 0 ? [...selectedEvents, ...macroBackdropEvents] : poolEvents.slice(0, 10),
+    { backdropAccessions: macroBackdropEvents.map((e) => e.accessionCode) }
   );
+
+  // Merge persisted economicLinks with deterministic live linking over visible poolEvents (replay-safe)
+  const liveLinkRes = linkConnectedEconomicEvents(poolEvents, {
+    maxWindowHours: 72,
+    marketContext,
+  });
+  const activeEventIdSet = new Set(selectedEvents.map((e) => e.id));
+  const activeAccessionSet = new Set(selectedEvents.map((e) => e.accessionCode));
+  const economicLinksMap = new Map<string, EconomicEventLink>();
+  for (const ev of selectedEvents) {
+    for (const lnk of ev.economicLinks ?? []) {
+      const k = `${lnk.sourceEventId}->${lnk.targetEventId}`;
+      if (!economicLinksMap.has(k)) economicLinksMap.set(k, lnk);
+    }
+  }
+  for (const lnk of liveLinkRes.links) {
+    if (activeEventIdSet.has(lnk.sourceEventId) || activeEventIdSet.has(lnk.targetEventId)) {
+      const k = `${lnk.sourceEventId}->${lnk.targetEventId}`;
+      const existing = economicLinksMap.get(k);
+      if (!existing || lnk.confidence > existing.confidence) {
+        economicLinksMap.set(k, lnk);
+      }
+    }
+  }
+  // Chains where both endpoints are in the user's active events first, followed by active<->pool bridges
+  const connectedEconomicChains = Array.from(economicLinksMap.values())
+    .sort((a, b) => {
+      const aBoth = activeEventIdSet.has(a.sourceEventId) && activeEventIdSet.has(a.targetEventId) ? 1 : 0;
+      const bBoth = activeEventIdSet.has(b.sourceEventId) && activeEventIdSet.has(b.targetEventId) ? 1 : 0;
+      if (aBoth !== bBoth) return bBoth - aBoth;
+      return b.confidence - a.confidence;
+    })
+    .slice(0, 8);
 
   // Pre-compute confirmation, archetypes, and storylines so ALL material inputs participate in queueHash (#10)
   const confirmationByEventId = new Map<string, MarketConfirmationResult>();
@@ -766,20 +1148,20 @@ export function buildPortfolioWholePicture(params: {
     storylineKeyByEventId.set(ev.id, deriveStorylineKey(ev).key);
   }
 
-  const activeAccessionSet = new Set(selectedEvents.map((e) => e.accessionCode));
   const allStorylines = buildRollingStorylines(poolEvents, 14, nowMs, priorTheses);
   const activeStorylines = allStorylines
     .filter((st) => st.accessionIds.some((id) => activeAccessionSet.has(id)) || st.eventCount >= 2)
     .slice(0, 5);
 
   const prioritiesDigest = profile.priorities
-    .map((p) =>
+    .map((p, idx) =>
       [
         p.slot,
         p.domain,
         p.focusTitle.trim().toLowerCase(),
         p.exposureContext.trim().toLowerCase(),
         [...p.keywords].map((k) => k.trim().toLowerCase()).sort().join(','),
+        stakeSpecs[idx].exposureRole,
         JSON.stringify(p.exposureSpec ?? {}),
       ].join('~')
     )
@@ -790,13 +1172,20 @@ export function buildPortfolioWholePicture(params: {
     .sort()
     .join(';');
 
+  const economicLinksDigest = connectedEconomicChains
+    .map((l) => `${l.sourceAccessionCode}>${l.targetAccessionCode}:${l.linkType}`)
+    .sort()
+    .join(';');
+
   const queueHash = computeQueueHash([
-    'v3',
+    'v5',
     profile.id,
     prioritiesDigest,
     activeRegimes.join(','),
-    macroComposite.code,
+    marketRegime?.credit_stress_signal ?? 'calm',
+    `${macroComposite.code}:${macroComposite.jurisdiction ?? 'GLOBAL'}`,
     storylineDigest,
+    economicLinksDigest,
     ...selectedEvents
       .map((e) => {
         const conf = confirmationByEventId.get(e.id);
@@ -812,6 +1201,8 @@ export function buildPortfolioWholePicture(params: {
           e.updates?.length ?? 0,
           conf?.status ?? 'NO_LIVE_BENCHMARK',
           conf?.anticipationFlag ?? 'none',
+          conf?.releasePhase ?? 'unscheduled',
+          conf?.economicSurprise?.summary ?? '',
         ].join(':');
       })
       .sort(),
@@ -836,10 +1227,15 @@ export function buildPortfolioWholePicture(params: {
     );
   }
 
-  const stakeSpecs = profile.priorities.map((p) => resolveStakeExposureSpec(p));
   const rawCellsByPriority = profile.priorities.map((priority, idx) =>
     selectedEvents.map((ev) =>
-      classifyStakeCellForce(ev, priority, stakeSpecs[idx], ownRipplesByEventId.get(ev.id) ?? [])
+      classifyStakeCellForce(
+        ev,
+        priority,
+        stakeSpecs[idx],
+        ownRipplesByEventId.get(ev.id) ?? [],
+        marketRegime
+      )
     )
   );
 
@@ -968,6 +1364,8 @@ export function buildPortfolioWholePicture(params: {
       unconfirmedInterruptFlag:
         deliveryLane === 'prompt_interrupt' && confirmation.status === 'UNCONFIRMED_FLAT',
       releaseType: cal.releaseType,
+      releasePhase: cal.releasePhase,
+      economicSurprise: cal.economicSurprise,
       calendarName: cal.matchedCalendar?.name ?? null,
       archetypeCodes: archCodes,
       marketConfirmation: confirmation,
@@ -1004,6 +1402,13 @@ export function buildPortfolioWholePicture(params: {
     };
   });
 
+  const hasEconomicLinkBetween = (idA: string, idB: string): EconomicEventLink | undefined =>
+    connectedEconomicChains.find(
+      (lnk) =>
+        (lnk.sourceEventId === idA && lnk.targetEventId === idB) ||
+        (lnk.sourceEventId === idB && lnk.targetEventId === idA)
+    );
+
   const hasCorroboratedPair = (accessions: string[]): boolean => {
     const subset = selectedEvents.filter((e) => accessions.includes(e.accessionCode));
     for (let i = 0; i < subset.length; i++) {
@@ -1013,6 +1418,7 @@ export function buildPortfolioWholePicture(params: {
         if (
           a.connectedEventIds?.includes(b.id) ||
           b.connectedEventIds?.includes(a.id) ||
+          Boolean(hasEconomicLinkBetween(a.id, b.id)) ||
           storylineKeyByEventId.get(a.id) === storylineKeyByEventId.get(b.id)
         ) {
           return true;
@@ -1190,14 +1596,64 @@ export function buildPortfolioWholePicture(params: {
 
   // Strict provenance-verified domino chains (#3): NEVER blindly pair eventColumns.slice(0, 2)
   // and NEVER promote low-confidence (< 0.45) static graph traversals into Domino cards.
-  // Surface up to 3 distinct (targetStake, sourceEvent) domino paths across the user's portfolio.
+  // 1) First promote verified cross-event EconomicEventLinks where BOTH events are in the user's active queue.
+  // 2) Then surface up to 3 total distinct (targetStake, sourceEvent) domino paths across the user's portfolio.
+  const seenDominoKeys = new Set<string>();
+  const seenDominoPairAccessions = new Set<string>();
+
+  for (const econLink of connectedEconomicChains) {
+    if (seenDominoKeys.size >= 3) break;
+    if (!activeEventIdSet.has(econLink.sourceEventId) || !activeEventIdSet.has(econLink.targetEventId)) {
+      continue;
+    }
+    // Find which user stake is touched by the downstream target event (or source event)
+    const targetRow =
+      matrixRows.find((r) =>
+        r.cells.some((c) => c.eventId === econLink.targetEventId && c.force !== 'neutral')
+      ) ??
+      matrixRows.find((r) =>
+        r.cells.some((c) => c.eventId === econLink.sourceEventId && c.force !== 'neutral')
+      );
+    if (!targetRow) continue;
+
+    const dominoKey = `${targetRow.slot}:${econLink.sourceAccessionCode}`;
+    const pairKey = `${econLink.sourceAccessionCode}->${econLink.targetAccessionCode}`;
+    if (seenDominoKeys.has(dominoKey) || seenDominoPairAccessions.has(pairKey)) continue;
+    seenDominoKeys.add(dominoKey);
+    seenDominoPairAccessions.add(pairKey);
+
+    const srcCol =
+      eventColumns.find((c) => c.eventId === econLink.sourceEventId)?.shortLabel ??
+      econLink.sourceAccessionCode;
+    const tgtCol =
+      eventColumns.find((c) => c.eventId === econLink.targetEventId)?.shortLabel ??
+      econLink.targetAccessionCode;
+    const lagLabel =
+      econLink.lagHours < 1
+        ? `${Math.max(1, Math.round(econLink.lagHours * 60))}m`
+        : `${econLink.lagHours}h`;
+
+    interactions.push({
+      kind: 'domino',
+      stakeSlot: targetRow.slot,
+      stakeTitle: targetRow.focusTitle,
+      involvedAccessions: [econLink.sourceAccessionCode, econLink.targetAccessionCode],
+      relationshipCertainty: 'evidenced_domino',
+      headline: `Evidenced economic chain (${srcCol} → ${tgtCol}): ${econLink.transmissionPath}`,
+      mechanism: `Verified ${econLink.linkType.replace(/_/g, ' ')} (~${lagLabel} lag, ${Math.round(econLink.confidence * 100)}% confidence): ${econLink.rationale}`,
+      causalityNote:
+        econLink.bridgeTerms.length > 0
+          ? `Evidenced economic link bridged via ${econLink.bridgeTerms.join(', ')}.`
+          : 'Evidenced economic link via verified macroeconomic archetype transmission pair.',
+    });
+  }
+
   const matchedRipples = distribution.rippleAlerts.filter(
     (r) =>
       r.confidence >= 0.45 &&
       ((r.sourceAccession && activeAccessionSet.has(r.sourceAccession)) ||
         (r.sourceEventId && selectedEvents.some((e) => e.id === r.sourceEventId)))
   );
-  const seenDominoKeys = new Set<string>();
   for (const matchedRipple of matchedRipples) {
     if (seenDominoKeys.size >= 3) break;
     const srcEvent = selectedEvents.find(
@@ -1222,6 +1678,7 @@ export function buildPortfolioWholePicture(params: {
           e.id !== srcEvent.id &&
           (srcEvent.connectedEventIds?.includes(e.id) ||
             e.connectedEventIds?.includes(srcEvent.id) ||
+            Boolean(hasEconomicLinkBetween(srcEvent.id, e.id)) ||
             storylineKeyByEventId.get(e.id) === storylineKeyByEventId.get(srcEvent.id))
       );
       const srcTokens = new Set(
@@ -1270,7 +1727,7 @@ export function buildPortfolioWholePicture(params: {
       const srcCol = eventColumns.find((c) => c.eventId === srcEvent.id)?.shortLabel ?? srcEvent.accessionCode;
       const causalityNote =
         certainty === 'evidenced_domino'
-          ? 'Evidenced domino link: corroborated via shared storyline or cross-referenced filing.'
+          ? 'Evidenced domino link: corroborated via shared storyline, economic transmission chain, or cross-referenced filing.'
           : certainty === 'uncertain'
             ? `Uncertain link: downstream item followed ${srcCol} in time on Stake 0${targetRow.slot}, but direct causal linkage is NOT verified by primary sources.`
             : `Theoretical channel only (${srcCol} / ${srcEvent.accessionCode}): static structural pathway — NOT an observed consequence of this headline.`;
@@ -1379,6 +1836,68 @@ export function buildPortfolioWholePicture(params: {
     maxOverlapRatio: 0.3,
   });
 
+  // Detect cross-stake shared factor concentration: when one active shock/factor simultaneously
+  // applies pressure (or two-sided regime stress) across >= 2 of the user's 3 stakes.
+  const sharedFactorStress: SharedFactorStress[] = [];
+  const stressFactorBuckets = new Map<
+    string,
+    {
+      factor: string;
+      slots: Set<1 | 2 | 3>;
+      titles: Map<1 | 2 | 3, string>;
+      accessions: Set<string>;
+    }
+  >();
+  for (let colIdx = 0; colIdx < eventColumns.length; colIdx++) {
+    const ec = eventColumns[colIdx];
+    const impactedRows: StakeMatrixRow[] = [];
+    for (const row of matrixRows) {
+      const cell = row.cells[colIdx];
+      if (cell && (cell.force === 'pressure' || cell.force === 'two_sided')) {
+        impactedRows.push(row);
+      }
+    }
+    if (impactedRows.length >= 2) {
+      const topArch = ec.archetypeCodes[0];
+      const factorLabel = topArch
+        ? EVENT_ARCHETYPES.find((a) => a.code === topArch)?.title ?? topArch
+        : ec.domain;
+      const bucketKey = factorLabel.toLowerCase();
+      let bucket = stressFactorBuckets.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          factor: factorLabel,
+          slots: new Set<1 | 2 | 3>(),
+          titles: new Map<1 | 2 | 3, string>(),
+          accessions: new Set<string>(),
+        };
+        stressFactorBuckets.set(bucketKey, bucket);
+      }
+      bucket.accessions.add(ec.accessionCode);
+      for (const r of impactedRows) {
+        bucket.slots.add(r.slot);
+        bucket.titles.set(r.slot, r.focusTitle);
+      }
+    }
+  }
+  const activeStressRegimes = activeRegimes.filter((r) => r !== 'NEUTRAL_RANGE');
+  const regimeAmplifier =
+    activeStressRegimes.length > 0 ? activeStressRegimes.join(' + ') : null;
+  for (const bucket of stressFactorBuckets.values()) {
+    if (bucket.slots.size < 2) continue;
+    const sortedSlots = Array.from(bucket.slots).sort((a, b) => a - b) as Array<1 | 2 | 3>;
+    const titles = sortedSlots.map((s) => bucket.titles.get(s) ?? `Stake 0${s}`);
+    const accessions = Array.from(bucket.accessions);
+    sharedFactorStress.push({
+      factor: bucket.factor,
+      affectedStakeSlots: sortedSlots,
+      affectedStakeTitles: titles,
+      triggerAccessions: accessions,
+      regimeAmplifier,
+      summary: `${bucket.factor} simultaneously pressures ${sortedSlots.length} of 3 stakes (${sortedSlots.map((s, i) => `P0${s} ${titles[i]}`).join(', ')}) via ${accessions.join(', ')}${regimeAmplifier ? ` under ${regimeAmplifier}` : ''}.`,
+    });
+  }
+
   return {
     userId: profile.id,
     profileLabel: profile.shortLabel ?? profile.displayName ?? profile.id,
@@ -1401,6 +1920,8 @@ export function buildPortfolioWholePicture(params: {
     independentEvents,
     matrixRows,
     interactions,
+    sharedFactorStress,
+    connectedEconomicChains,
     activeStorylines,
     executiveWholePicture,
     independentCatalystDisclaimer:

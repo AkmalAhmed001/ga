@@ -102,6 +102,34 @@ export function getFeedsByTier(tier: 1 | 2 | 3): FeedSpec[] {
   return tiers[tier].filter((f) => f.enabled);
 }
 
+const HIGH_VOLUME_FEED_IDS = new Set([
+  'bloomberg-markets',
+  'ft-markets',
+  'cnbc-markets',
+  'cnbc-top',
+  'cnbc-tech',
+  'cnbc-earnings',
+  'cnbc-finance',
+  'marketwatch-top',
+  'mw-marketpulse',
+  'sec-edgar-8k',
+  'yahoo-us-megacaps',
+  'yahoo-commodities-fx',
+  'dawn-business',
+  'brecorder',
+]);
+
+/**
+ * Dynamically scales per-sweep ingestion caps by feed volume/cadence so busy macro days
+ * (FOMC + CPI + mega-cap earnings) never drop stories #3–#6 before Gate-1 SHA-256 dedup.
+ */
+export function getFeedMaxItemsPerSweep(feed: Pick<FeedSpec, 'id' | 'schedule' | 'authorityTier'>): number {
+  if (HIGH_VOLUME_FEED_IDS.has(feed.id)) return 6;
+  if (feed.authorityTier === 1) return 4;
+  if (feed.schedule === 'realtime' || feed.schedule === '5m') return 4;
+  return 3;
+}
+
 export const PARSER_REGISTRY: Record<string, (xml: string, feed: FeedSpec) => ParsedFeedItem[]> = {
   parseGenericRSS: (xml: string) => parseRssOrAtomXml(xml, 22),
   parseBOJ: (xml: string) => parseRssOrAtomXml(xml, 22),
