@@ -305,7 +305,7 @@ const DEPRECATED_GEMINI_MODELS = new Set([
 ]);
 
 const GEMINI_PLACEHOLDER_PATTERN =
-  /^(my_gemini_api_key|change_me|your_.*|placeholder.*|replace_me|none|null|undefined)$/i;
+  /^(my_gemini_api_key|change_me|secret\s*value|your_.*|placeholder.*|replace_me|none|null|undefined)$/i;
 
 function normalizeSecretValue(raw: string | undefined): string {
   const trimmed = (raw ?? '').trim();

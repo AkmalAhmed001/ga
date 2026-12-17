@@ -254,6 +254,13 @@ export function formatTelegramAlert(item: {
  * - Retries transient webhook failures (5xx/429/network) with exponential backoff and signs
  *   payloads with HMAC-SHA256 when `WEBHOOK_SIGNING_SECRET` is configured.
  */
+function cleanSecret(val?: string): string {
+  if (!val) return '';
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'secret value') return '';
+  return trimmed;
+}
+
 export class DeliveryNotifier {
   private readonly store?: ReceiptStore;
   private readonly memoryReceiptsByUser = new Map<string, NotifierDeliveryReceipt[]>();
@@ -287,23 +294,23 @@ export class DeliveryNotifier {
     const batchReceipts: NotifierDeliveryReceipt[] = [];
 
     // Resolve configured channels with strict SSRF & DNS rebinding protection
-    const rawWebhookUrl = process.env.PROMPT_INTERRUPT_WEBHOOK_URL;
+    const rawWebhookUrl = cleanSecret(process.env.PROMPT_INTERRUPT_WEBHOOK_URL);
     const webhookUrl = rawWebhookUrl
       ? await resolveAndVerifyPublicWebhookUrl(rawWebhookUrl, this.dnsLookup)
       : null;
 
-    const rawSlackUrl = process.env.SLACK_WEBHOOK_URL;
+    const rawSlackUrl = cleanSecret(process.env.SLACK_WEBHOOK_URL);
     const slackUrl = rawSlackUrl
       ? await resolveAndVerifyPublicWebhookUrl(rawSlackUrl, this.dnsLookup)
       : null;
 
-    const rawDiscordUrl = process.env.DISCORD_WEBHOOK_URL;
+    const rawDiscordUrl = cleanSecret(process.env.DISCORD_WEBHOOK_URL);
     const discordUrl = rawDiscordUrl
       ? await resolveAndVerifyPublicWebhookUrl(rawDiscordUrl, this.dnsLookup)
       : null;
 
-    const tgToken = (process.env.TELEGRAM_BOT_TOKEN ?? '').trim();
-    const tgChatId = (process.env.TELEGRAM_CHAT_ID ?? '').trim();
+    const tgToken = cleanSecret(process.env.TELEGRAM_BOT_TOKEN);
+    const tgChatId = cleanSecret(process.env.TELEGRAM_CHAT_ID);
     const hasTelegram = Boolean(tgToken && tgChatId);
 
     for (const item of emitted) {
@@ -465,7 +472,7 @@ export class DeliveryNotifier {
     payload: Record<string, unknown>
   ): Promise<{ delivered: boolean; attempts: number; signed: boolean }> {
     const body = JSON.stringify(payload);
-    const secret = (process.env.WEBHOOK_SIGNING_SECRET ?? '').trim();
+    const secret = cleanSecret(process.env.WEBHOOK_SIGNING_SECRET);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'X-Guardian-Angel-Delivery': receiptId,

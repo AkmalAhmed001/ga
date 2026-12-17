@@ -113,9 +113,12 @@ export class GuardianAngelDatabase {
   public readonly dbPath: string;
 
   constructor(customPath?: string) {
+    const rawDbPath = process.env.DB_PATH?.trim();
     const resolved =
       customPath ??
-      (process.env.DB_PATH?.trim() || path.join(process.cwd(), 'data', 'guardian-angel.db'));
+      ((rawDbPath && rawDbPath.toLowerCase() !== 'secret value')
+        ? rawDbPath
+        : path.join(process.cwd(), 'data', 'guardian-angel.db'));
 
     this.dbPath = resolved;
 
@@ -3406,6 +3409,95 @@ export class GuardianAngelDatabase {
       }
     }
     return keys;
+  }
+
+  public exportAllDatabaseData(): {
+    exportedAt: string;
+    tableCount: number;
+    totalRows: number;
+    tableCounts: Record<string, number>;
+    tables: Record<
+      string,
+      {
+        rowCount: number;
+        columns: string[];
+        rows: Array<Record<string, unknown>>;
+      }
+    >;
+  } {
+    const tableListRows = this.db
+      .prepare(
+        `SELECT name FROM sqlite_master
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+         ORDER BY name ASC`
+      )
+      .all() as Array<{ name: string }>;
+
+    const tableCounts: Record<string, number> = {};
+    const tables: Record<
+      string,
+      {
+        rowCount: number;
+        columns: string[];
+        rows: Array<Record<string, unknown>>;
+      }
+    > = {};
+    let totalRows = 0;
+
+    for (const { name } of tableListRows) {
+      if (!/^[a-zA-Z0-9_]+$/.test(name)) continue;
+
+      const pragmaRows = this.db
+        .prepare(`PRAGMA table_info("${name}")`)
+        .all() as Array<{ name: string }>;
+
+      const rawColumns = pragmaRows.map((c) => String(c.name));
+      const columns =
+        name === 'user_profiles'
+          ? [...rawColumns.filter((c) => c !== 'user_token'), 'has_user_token']
+          : rawColumns;
+
+      const rawRows = this.db
+        .prepare(`SELECT * FROM "${name}"`)
+        .all() as Array<Record<string, unknown>>;
+
+      const rows = rawRows.map((row) => {
+        const mapped: Record<string, unknown> = {};
+        for (const col of rawColumns) {
+          if (name === 'user_profiles' && col === 'user_token') {
+            mapped.has_user_token = Boolean(row.user_token);
+            continue;
+          }
+          const val = row[col];
+          if (typeof val === 'string' && col.endsWith('_json')) {
+            try {
+              mapped[col] = JSON.parse(val);
+            } catch {
+              mapped[col] = val;
+            }
+          } else {
+            mapped[col] = val;
+          }
+        }
+        return mapped;
+      });
+
+      tableCounts[name] = rows.length;
+      totalRows += rows.length;
+      tables[name] = {
+        rowCount: rows.length,
+        columns,
+        rows,
+      };
+    }
+
+    return {
+      exportedAt: new Date().toISOString(),
+      tableCount: Object.keys(tables).length,
+      totalRows,
+      tableCounts,
+      tables,
+    };
   }
 
   public close(): void {

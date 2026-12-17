@@ -1,5 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
-import { ExternalLink, Search, X, AlertTriangle, Zap } from 'lucide-react';
+import { Download, ExternalLink, Search, X, AlertTriangle, Zap } from 'lucide-react';
+import { DossierExportModal } from './DossierExportModal';
+import type { ExportReportScope } from '../intelligence/dossierExport';
 import {
   AttentionEvidenceConfidence,
   CentralPoolEvent,
@@ -133,7 +135,14 @@ export function BriefingsView({
   );
   const [filter, setFilter] = useState<DispatchFilter | 'ripple' | 'opportunity'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportInitialScope, setExportInitialScope] = useState<ExportReportScope>('summary');
   const dossierRef = useRef<HTMLElement | null>(null);
+
+  const openExportModal = (scope: ExportReportScope) => {
+    setExportInitialScope(scope);
+    setExportModalOpen(true);
+  };
 
   const handleSelectBriefing = (id: string) => {
     onSelectBriefing(id);
@@ -408,6 +417,14 @@ export function BriefingsView({
                 {distribution.heldCount}
               </strong>
             </span>
+            <button
+              type="button"
+              onClick={() => openExportModal('summary')}
+              className="inline-flex items-center gap-1.5 h-8 px-3 font-sans text-xs font-medium text-[#181715] bg-white border border-[#D8D1C6] hover:border-[#1B3B6F] rounded-md transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-[#1B3B6F]" aria-hidden="true" />
+              <span>Export Summary (.md / .pdf)</span>
+            </button>
           </div>
         </div>
 
@@ -742,22 +759,32 @@ export function BriefingsView({
 
                   return (
                     <>
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono text-[#57534E] tabular-nums mb-3">
-                        <span className="text-[#181715] font-medium">
-                          {activeBriefing.event.accessionCode}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{activeBriefing.event.domain}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{activeBriefing.event.region}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{activeBriefing.event.verificationLevel}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{activeBriefing.event.processingTier ?? 'Archival Seed'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {eventDateKey} · {formatUtcTime(activeBriefing.event.timestamp)}
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono text-[#57534E] tabular-nums">
+                          <span className="text-[#181715] font-medium">
+                            {activeBriefing.event.accessionCode}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{activeBriefing.event.domain}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{activeBriefing.event.region}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{activeBriefing.event.verificationLevel}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{activeBriefing.event.processingTier ?? 'Archival Seed'}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {eventDateKey} · {formatUtcTime(activeBriefing.event.timestamp)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openExportModal('briefing')}
+                          className="inline-flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium text-[#1B3B6F] bg-[#FAF9F6] border border-[#D8D1C6] hover:border-[#1B3B6F] hover:bg-white rounded transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" aria-hidden="true" />
+                          <span>Export Dossier</span>
+                        </button>
                       </div>
 
                       {isHistoricalRecord && (
@@ -1834,6 +1861,18 @@ export function BriefingsView({
           )}
         </div>
       )}
+
+      <DossierExportModal
+        open={exportModalOpen}
+        onClose={() => setExportModalOpen(false)}
+        initialScope={exportInitialScope}
+        distribution={distribution}
+        briefing={activeBriefing}
+        wholePicture={computedWholePicture}
+        profile={activeProfile}
+        marketContext={marketContext}
+        editionDateKey={editionDateKey}
+      />
     </div>
   );
 }

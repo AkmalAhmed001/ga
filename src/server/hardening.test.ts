@@ -676,4 +676,74 @@ test('Gemini secret resolution handles placeholders, fallbacks, deprecated model
   }
 });
 
+test('GET /api/database/export requires Master Admin auth in production, exports all tables, and redacts user_token', async () => {
+  const ADMIN_TOKEN = 'prod-admin-db-export-secret-2026';
+  const prodEnv = {
+    NODE_ENV: 'production',
+    ADMIN_SWEEP_TOKEN: ADMIN_TOKEN,
+  };
+
+  await withTestServer(prodEnv, async (baseUrl, db) => {
+    const targetUser = db.getAllUserProfiles()[0];
+    assert.ok(targetUser);
+
+    // Issue a real user token so we can verify both RBAC rejection and secret redaction
+    const genRes = await fetch(`${baseUrl}/api/auth/generate-token`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ADMIN_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ userId: targetUser.id }),
+    });
+    assert.equal(genRes.status, 200);
+    const { userToken } = (await genRes.json()) as { userToken: string };
+    assert.ok(userToken.startsWith('ga-tok-'));
+
+    // 1. Anonymous request rejected
+    const anonRes = await fetch(`${baseUrl}/api/database/export`);
+    assert.equal(anonRes.status, 401);
+
+    // 2. External single-user token rejected (cannot dump cross-user tables)
+    const userRes = await fetch(`${baseUrl}/api/database/export`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    assert.equal(userRes.status, 401);
+
+    // 3. Master Admin request succeeds with downloadable JSON & redacted tokens
+    const adminRes = await fetch(`${baseUrl}/api/database/export`, {
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
+    });
+    assert.equal(adminRes.status, 200);
+    assert.match(adminRes.headers.get('content-disposition') ?? '', /^attachment; filename="guardian-angel-database-export-\d{4}-\d{2}-\d{2}\.json"$/);
+    assert.equal(adminRes.headers.get('cache-control'), 'no-store');
+
+    const rawText = await adminRes.text();
+    assert.equal(rawText.includes(userToken), false, 'Issued user_token must NEVER appear in database export');
+
+    const exported = JSON.parse(rawText) as {
+      exportedAt: string;
+      tableCount: number;
+      totalRows: number;
+      tableCounts: Record<string, number>;
+      tables: Record<string, { rowCount: number; columns: string[]; rows: Array<Record<string, unknown>> }>;
+    };
+
+    assert.ok(exported.tableCount >= 14);
+    assert.ok(exported.tables.canonical_events);
+    assert.ok(exported.tables.user_profiles);
+    assert.ok(exported.tables.source_health);
+    assert.ok(exported.tables.decision_audit);
+    assert.equal(exported.tables.user_profiles.columns.includes('user_token'), false);
+    assert.equal(exported.tables.user_profiles.columns.includes('has_user_token'), true);
+
+    const exportedTarget = exported.tables.user_profiles.rows.find((r) => r.user_id === targetUser.id);
+    assert.ok(exportedTarget);
+    assert.equal(exportedTarget.user_token, undefined);
+    assert.equal(exportedTarget.has_user_token, true);
+    assert.ok(Array.isArray(exportedTarget.stakes_json), 'JSON columns should be parsed into structured values');
+  });
+});
+
+
 

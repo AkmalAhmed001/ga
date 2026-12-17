@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Download } from 'lucide-react';
 import {
   CentralPoolEvent,
   DistributionDisposition,
@@ -43,6 +44,8 @@ interface CentralPoolViewProps {
   onSelectEvent: (eventId: string) => void;
   onOpenBriefing: (eventId: string) => void;
   onJumpToUserBriefing: (userId: string, eventId?: string) => void;
+  onExportDatabase?: () => void;
+  isExportingDatabase?: boolean;
 }
 
 type PoolSubView = 'ledger' | 'comparison' | 'sources' | 'transmission';
@@ -78,6 +81,8 @@ export function CentralPoolView({
   onSelectEvent,
   onOpenBriefing,
   onJumpToUserBriefing,
+  onExportDatabase,
+  isExportingDatabase = false,
 }: CentralPoolViewProps) {
   const [subView, setSubView] = useState<PoolSubView>('ledger');
   const [domainFilter, setDomainFilter] = useState<DomainFilter>('all');
@@ -188,6 +193,17 @@ export function CentralPoolView({
                 {poolEvents.reduce((acc, item) => acc + item.deduplicatedCount, 0)}
               </strong>
             </span>
+            {onExportDatabase && (
+              <button
+                type="button"
+                onClick={onExportDatabase}
+                disabled={isExportingDatabase}
+                className="inline-flex items-center gap-1.5 h-8 px-3 font-sans text-xs font-medium text-[#181715] bg-white border border-[#D8D1C6] hover:border-[#1B3B6F] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#1B3B6F]" aria-hidden="true" />
+                <span>{isExportingDatabase ? 'Exporting DB…' : 'Export All DB (.json)'}</span>
+              </button>
+            )}
           </div>
         </div>
 

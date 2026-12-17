@@ -8,6 +8,7 @@ import {
   Clock,
   Cpu,
   Database,
+  Download,
   History,
   Info,
   RefreshCw,
@@ -28,6 +29,8 @@ interface QualityReviewsViewProps {
   marketContext?: MarketContextSnapshot | null;
   adminToken?: string | null;
   onOpenAdminAuth?: (reason: string) => void;
+  onExportDatabase?: () => void;
+  isExportingDatabase?: boolean;
 }
 
 interface BenchmarkData {
@@ -140,6 +143,8 @@ export function QualityReviewsView({
   marketContext,
   adminToken,
   onOpenAdminAuth,
+  onExportDatabase,
+  isExportingDatabase = false,
 }: QualityReviewsViewProps) {
   const [subTab, setSubTab] = useState<SubTab>('validator');
   const [benchmarks, setBenchmarks] = useState<BenchmarkData | null>(null);
@@ -638,6 +643,17 @@ export function QualityReviewsView({
                   <span className="font-mono font-medium">90 Days (Cold Archive)</span>
                 </div>
               </div>
+              {onExportDatabase && (
+                <button
+                  type="button"
+                  onClick={onExportDatabase}
+                  disabled={isExportingDatabase}
+                  className="w-full inline-flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium text-[#181715] bg-[#FAF9F6] border border-[#D8D1C6] hover:border-[#1B3B6F] hover:bg-white disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#1B3B6F]" aria-hidden="true" />
+                  <span>{isExportingDatabase ? 'Exporting Database…' : 'Export All Database (.json)'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

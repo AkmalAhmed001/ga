@@ -100,6 +100,7 @@ export default function App() {
     SEED_CENTRAL_POOL[0]?.id ?? null
   );
   const [isSweeping, setIsSweeping] = useState(false);
+  const [isExportingDatabase, setIsExportingDatabase] = useState(false);
   const [pollingSourceId, setPollingSourceId] = useState<string | null>(null);
   const [sweepFeedback, setSweepFeedback] = useState<{
     type: 'info' | 'error';
@@ -497,6 +498,74 @@ export default function App() {
     }
   };
 
+  const handleExportDatabase = async () => {
+    if (isExportingDatabase) return;
+    setIsExportingDatabase(true);
+    try {
+      const response = await fetch('/api/database/export', {
+        headers: buildAuthHeaders(adminToken),
+      });
+      if (response.status === 401) {
+        openAuthPrompt(
+          'Master Admin authorization (ADMIN_SWEEP_TOKEN) is required to export all SQLite database tables.'
+        );
+        setSweepFeedback({
+          type: 'error',
+          message: 'Master Admin token required to export all database data.',
+        });
+        return;
+      }
+      if (!response.ok) {
+        const errPayload = await response.json().catch(() => ({}));
+        setSweepFeedback({
+          type: 'error',
+          message:
+            typeof errPayload?.error === 'string' && errPayload.error
+              ? errPayload.error
+              : `Database export failed (HTTP ${response.status}).`,
+        });
+        return;
+      }
+
+      const rawJson = await response.text();
+      const disposition = response.headers.get('content-disposition') ?? '';
+      const filenameMatch = disposition.match(/filename="([^"]+)"/i);
+      const fallbackDate = new Date().toISOString().slice(0, 10);
+      const filename =
+        filenameMatch?.[1] ?? `guardian-angel-database-export-${fallbackDate}.json`;
+
+      const blob = new Blob([rawJson], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      try {
+        const parsed = JSON.parse(rawJson) as { tableCount?: number; totalRows?: number };
+        setSweepFeedback({
+          type: 'info',
+          message: `Exported ${parsed.tableCount ?? 'all'} database tables (${parsed.totalRows ?? 0} total rows) to ${filename}.`,
+        });
+      } catch {
+        setSweepFeedback({
+          type: 'info',
+          message: `Exported full database snapshot to ${filename}.`,
+        });
+      }
+    } catch {
+      setSweepFeedback({
+        type: 'error',
+        message: 'Unable to reach the server to export database data.',
+      });
+    } finally {
+      setIsExportingDatabase(false);
+    }
+  };
+
   const handleInspectPoolEvent = (eventId: string) => {
     setSelectedPoolEventId(eventId);
     setActiveTab('pool');
@@ -590,6 +659,29 @@ export default function App() {
       )}
 
       <main className="flex-1">
+        {sweepFeedback && activeTab !== 'briefings' && !isSweeping && (
+          <div className="max-w-[1400px] mx-auto px-5 sm:px-8 pt-6">
+            <div
+              role={sweepFeedback.type === 'error' ? 'alert' : 'status'}
+              className={`rounded-md px-5 py-3.5 border flex items-start justify-between gap-4 text-sm ${
+                sweepFeedback.type === 'error'
+                  ? 'bg-[#FEF2F2] border-[#9B1C1C]/30 text-[#7F1D1D]'
+                  : 'bg-white border-[#1D5B3F]/30 text-[#181715]'
+              }`}
+            >
+              <p>{sweepFeedback.message}</p>
+              <button
+                type="button"
+                onClick={() => setSweepFeedback(null)}
+                aria-label="Dismiss notice"
+                className="text-[#57534E] hover:text-[#181715] p-0.5 cursor-pointer shrink-0 text-xs font-medium"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {activeTab === 'briefings' && (
           <BriefingsView
             distribution={distribution}
@@ -632,6 +724,8 @@ export default function App() {
               onSelectEvent={setSelectedPoolEventId}
               onOpenBriefing={handleOpenBriefingFromPool}
               onJumpToUserBriefing={handleJumpToUserBriefing}
+              onExportDatabase={handleExportDatabase}
+              isExportingDatabase={isExportingDatabase}
             />
           </Suspense>
         )}
@@ -657,6 +751,8 @@ export default function App() {
               marketContext={marketContext}
               adminToken={adminToken ?? userToken}
               onOpenAdminAuth={openAuthPrompt}
+              onExportDatabase={handleExportDatabase}
+              isExportingDatabase={isExportingDatabase}
             />
           </Suspense>
         )}

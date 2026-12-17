@@ -311,7 +311,8 @@ export class IntelligenceScheduler {
       );
     }
 
-    const logPath = process.env.LOG_PATH?.trim();
+    const rawLogPath = process.env.LOG_PATH?.trim();
+    const logPath = rawLogPath && rawLogPath.toLowerCase() !== 'secret value' ? rawLogPath : undefined;
     if (logPath) {
       try {
         const dir = path.dirname(path.resolve(logPath));
@@ -902,11 +903,13 @@ export class IntelligenceScheduler {
         const todayUtc = nowDate.toISOString().slice(0, 10);
         if (hour >= 22 && hour <= 23 && this.lastHousekeepingDateKey !== todayUtc) {
           this.lastHousekeepingDateKey = todayUtc;
-          const retentionDays = Number(process.env.RETENTION_DAYS ?? 90);
+          const rawRetention = process.env.RETENTION_DAYS?.trim();
+          const retentionNum = rawRetention && rawRetention.toLowerCase() !== 'secret value' ? Number(rawRetention) : 90;
+          const retentionDays = Number.isFinite(retentionNum) ? retentionNum : 90;
           const archiveDir = process.env.ARCHIVE_DIR?.trim() || undefined;
           try {
             const pruned = this.db.pruneHistoricalRecords(
-              Number.isFinite(retentionDays) ? retentionDays : 90,
+              retentionDays,
               archiveDir
             );
             if (pruned.ingestedDeleted + pruned.auditDeleted + pruned.snapshotsDeleted > 0) {
@@ -918,7 +921,8 @@ export class IntelligenceScheduler {
             // Non-fatal retention cleanup error
           }
 
-          if (process.env.ENABLE_AUTO_CALIBRATION === 'true') {
+          const rawAutoCal = process.env.ENABLE_AUTO_CALIBRATION?.trim();
+          if (rawAutoCal && rawAutoCal.toLowerCase() !== 'secret value' && rawAutoCal === 'true') {
             setTimeout(async () => {
               try {
                 const marketHistory = this.loadMarketHistory(7);

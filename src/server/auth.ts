@@ -24,6 +24,7 @@ const PLACEHOLDER_TOKENS = new Set([
   'CHANGE_ME',
   'changeme',
   'replace-me',
+  'secret value',
 ]);
 
 /**

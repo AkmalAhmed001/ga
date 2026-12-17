@@ -575,6 +575,19 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
     });
   });
 
+  // Full Database Export — admin-only (cross-user tables; user_token strictly redacted in db.exportAllDatabaseData)
+  app.get('/api/database/export', adminAuth, (_req: Request, res: Response) => {
+    const payload = db.exportAllDatabaseData();
+    const dateSlug = payload.exportedAt.slice(0, 10);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="guardian-angel-database-export-${dateSlug}.json"`
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(JSON.stringify(payload, null, 2));
+  });
+
   // Phase 02–05 Multi-Source Collection & Verification Sweep (Full or Single-Source)
   app.post('/api/intelligence/sweep', adminAuth, async (req: Request, res: Response) => {
     let priorities: UserPriority[] = [];
