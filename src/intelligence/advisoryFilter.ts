@@ -31,7 +31,7 @@ const MODAL_VERBS =
   '(?:should|must|need\\s+to|ought\\s+to|would\\s+be\\s+wise\\s+to|may\\s+want\\s+to|might\\s+want\\s+to|may\\s+wish\\s+to|might\\s+wish\\s+to|could\\s+consider|should\\s+consider|may\\s+consider|might\\s+consider)';
 
 const ACTION_VERBS_BASE_OR_ING =
-  '(?:buy(?:ing)?|sell(?:ing)?|short(?:ing)?|long(?:ing)?|trim(?:ming)?|accumulat(?:e|ing)|allocat(?:e|ing)|hedg(?:e|ing)|dump(?:ing)?|exit(?:ing)?|load(?:ing)?\\s+up\\s+on|go(?:ing)?\\s+(?:long|short)|reduc(?:e|ing)\\s+(?:exposure|positions?)|add(?:ing)?\\s+(?:exposure|positions?)|rotat(?:e|ing)\\s+(?:into|out\\s+of)|invest(?:ing)?\\s+in|overweight(?:ing)?|underweight(?:ing)?|rebalanc(?:e|ing)\\s+into|take\\s+profits?|cut\\s+losses?)';
+  '(?:buy(?:ing)?|sell(?:ing)?|short(?:ing)?|long(?:ing)?|trim(?:ming)?|accumulat(?:e|ing)|allocat(?:e|ing)|hedg(?:e|ing)|dump(?:ing)?|exit(?:ing)?|load(?:ing)?\\s+up\\s+on|go(?:ing)?\\s+(?:long|short)|be\\s+(?:long|short)|get(?:ting)?\\s+out\\s+of|reduc(?:e|ing)\\s+(?:exposure|positions?|duration)|add(?:ing)?\\s+(?:exposure|positions?|duration)|rotat(?:e|ing)\\s+(?:into|out\\s+of)|invest(?:ing)?\\s+in|overweight(?:ing)?|underweight(?:ing)?|rebalanc(?:e|ing)\\s+into|take\\s+profits?|cut\\s+losses?)';
 
 const ACTION_GERUNDS =
   '(?:buying|selling|shorting|going\\s+(?:long|short)|hedging|accumulating|trimming|dumping|loading\\s+up\\s+on|overweighting|underweighting|rotating\\s+into)';
@@ -56,7 +56,7 @@ export const UNIFIED_ADVISORY_RULES: AdvisoryRule[] = [
   {
     label: 'Modal or recommendation trade directive',
     regex: new RegExp(
-      `\\b(?:${MODAL_SUBJECTS}\\s+${MODAL_VERBS}\\s+(?:(?:start|begin|consider|immediately|quickly|aggressively|now)\\s+)*${ACTION_VERBS_BASE_OR_ING}|${RECOMMEND_VERBS}\\s+(?:(?:investors?|traders?|you|readers?|clients?)\\s+to\\s+|to\\s+)?(?:(?:start|begin)\\s+)?${ACTION_VERBS_BASE_OR_ING})\\b`,
+      `\\b(?:${MODAL_SUBJECTS}\\s+${MODAL_VERBS}\\s+(?:(?:start|begin|consider|immediately|quickly|aggressively|now|just|also|[a-z]+ly)\\s+)*${ACTION_VERBS_BASE_OR_ING}|${RECOMMEND_VERBS}\\s+(?:(?:investors?|traders?|you|readers?|clients?)\\s+to\\s+|to\\s+)?(?:(?:start|begin)\\s+)?${ACTION_VERBS_BASE_OR_ING})\\b`,
       'gi'
     ),
   },
@@ -70,6 +70,8 @@ export const UNIFIED_ADVISORY_RULES: AdvisoryRule[] = [
         `\\b(?:now\\s+is\\s+|it'?s\\s+|this\\s+is\\s+)?(?:the|a)\\s+(?:right\\s+|good\\s+|great\\s+|ideal\\s+|perfect\\s+|best\\s+)?(?:time|moment)\\s+(?:to|for)\\s+${ACTION_VERBS_BASE_OR_ING}\\b`,
         `\\b(?:good|great|ideal|perfect|best)\\s+time\\s+to\\s+${ACTION_VERBS_BASE_OR_ING}\\b`,
         `\\b(?:good|great|attractive|buying)\\s+opportunity\\s+to\\s+${ACTION_VERBS_BASE_OR_ING}\\b`,
+        // clause-initial "Time to dump tech stocks" / "It's time to hedge"
+        `${CLAUSE_START}(?:it'?s\\s+)?time\\s+to\\s+${ACTION_VERBS_BASE_OR_ING}\\b`,
         // imperative "Consider buying..." / "worth shorting" / "try shorting"
         `${CLAUSE_START}consider\\s+(?:(?:start|begin)\\s+)?${ACTION_VERBS_BASE_OR_ING}\\b`,
         `\\b(?:worth|try|keep|start|begin)\\s+${ACTION_GERUNDS}\\b`,
@@ -93,6 +95,7 @@ export const UNIFIED_ADVISORY_RULES: AdvisoryRule[] = [
         'sell\\s+now',
         'sell\\s+immediately',
         'buy\\s+the\\s+dip',
+        'must[- ](?:own|buy|sell)',
         'sell\\s+into\\s+strength',
         'panic\\s+sell',
         'short\\s+now',
@@ -101,7 +104,6 @@ export const UNIFIED_ADVISORY_RULES: AdvisoryRule[] = [
         'go\\s+long(?:\\s+on)?',
         'enter\\s+a\\s+long',
         'long\\s+position\\s+now',
-        'short\\s+the\\s+(?:rally|bounce|nasdaq|index|market|stock|futures)',
         'accumulate\\s+(?:shares?|positions?|exposure)\\s+(?:on\\s+dips?|into\\s+weakness)',
         '(?:or|and)\\s+(?:accumulate|buy|sell|short|trim|hedge)\\s+(?:shares?|stocks?|positions?|exposure)\\s+(?:on\\s+dips?|into\\s+weakness|now)',
         'attractive\\s+entry',
@@ -111,9 +113,13 @@ export const UNIFIED_ADVISORY_RULES: AdvisoryRule[] = [
         'guaranteed\\s+(?:return|profit|gains?)',
       ]
         .map((p) => `\\b${p}`)
-        .join('|') + `|${CLAUSE_START}(?:load\\s+up\\s+on\\s+[a-z0-9]|allocate\\s+\\d+%?\\s+to\\b)`,
+        .join('|') + `|${CLAUSE_START}(?:load\\s+up\\s+on\\s+[a-z0-9]|allocate\\s+\\d+%?\\s+to\\b|short\\s+the\\s+(?:rally|bounce|nasdaq|index|market|stock|futures)\\b)`,
       'gi'
     ),
+  },
+  {
+    label: 'First-person trade stance',
+    regex: /\b(?:i|we)(?:'d|\s+would|'m|\s+am|'re|\s+are|\s+prefer\s+to|\s+like\s+to)\s+(?:be\s+)?(?:get(?:ting)?\s+out\s+of|buy(?:ing)?|sell(?:ing)?|short(?:ing)?|trim(?:ming)?|dump(?:ing)?|add(?:ing)?\s+to|avoid(?:ing)?)\b/gi,
   },
   {
     label: 'Second-person portfolio directive',
@@ -145,7 +151,7 @@ export const UNIFIED_ADVISORY_RULES: AdvisoryRule[] = [
   },
   {
     label: 'Political endorsement or voting directive',
-    regex: /\b(you should vote for|vote against|support this candidate|oppose this party)\b/gi,
+    regex: /\b(?:you\s+should\s+vote\s+(?:for|against)|vote\s+(?:for|against)\s+(?:this|that|the)\s+(?:candidate|party)|support\s+this\s+candidate|oppose\s+this\s+party)\b/gi,
   },
   {
     label: 'Sensationalist hyperbole',
