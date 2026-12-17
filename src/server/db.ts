@@ -95,6 +95,13 @@ function numberToTier(num: number): SourceAuthorityTier {
   return 'Market Data';
 }
 
+const USER_TOKEN_HASH_PREFIX = 'sha256:';
+
+/** Stored form of a user access token. Tokens are 128-bit random, so an unsalted SHA-256 is sufficient. */
+export function hashUserToken(token: string): string {
+  return `${USER_TOKEN_HASH_PREFIX}${crypto.createHash('sha256').update(token.trim(), 'utf8').digest('hex')}`;
+}
+
 export function computeItemHash(sourceId: string, canonicalUrl: string, title: string): string {
   const normalized = `${sourceId.trim().toLowerCase()}|${canonicalUrl.trim().toLowerCase()}|${title
     .trim()
@@ -553,21 +560,25 @@ export class GuardianAngelDatabase {
             p.convenienceWindow ?? '08:00',
             p.timezone ?? 'Asia/Karachi',
             p.allowCriticalOverride ? 1 : 0,
-            `ga-tok-${crypto.randomBytes(16).toString('hex')}`,
+            hashUserToken(`ga-tok-${crypto.randomBytes(16).toString('hex')}`),
             JSON.stringify(p.priorities),
             p.updatedAt
           );
         }
       } else {
-        // Ensure every profile has a cryptographically random user_token (upgrade legacy predictable tokens too)
+        // Ensure every profile has a cryptographically random user_token, stored hashed.
+        // Legacy predictable tokens are replaced; legacy plaintext tokens are hashed in place so they keep working.
         const existingTokens = this.db
           .prepare('SELECT user_id, user_token FROM user_profiles')
           .all() as Array<{ user_id: string; user_token: string | null }>;
         const setTok = this.db.prepare('UPDATE user_profiles SET user_token = ? WHERE user_id = ?');
         for (const row of existingTokens) {
+          const stored = (row.user_token ?? '').trim();
           const legacyToken = `ga-tok-${row.user_id}`;
-          if (!row.user_token || !row.user_token.trim() || row.user_token === legacyToken) {
-            setTok.run(`ga-tok-${crypto.randomBytes(16).toString('hex')}`, row.user_id);
+          if (!stored || stored === legacyToken) {
+            setTok.run(hashUserToken(`ga-tok-${crypto.randomBytes(16).toString('hex')}`), row.user_id);
+          } else if (!stored.startsWith(USER_TOKEN_HASH_PREFIX)) {
+            setTok.run(hashUserToken(stored), row.user_id);
           }
         }
         // Idempotent calibration upgrade for legacy uncalibrated User 03 (partisan politics -> fiscal, trade & macro policy)
@@ -1348,18 +1359,10 @@ export class GuardianAngelDatabase {
   public getUserProfileByToken(token: string): UserProfile | null {
     const clean = token.trim();
     if (!clean) return null;
-    const providedBuf = Buffer.from(clean, 'utf8');
-    const rows = this.db
-      .prepare('SELECT * FROM user_profiles WHERE user_token IS NOT NULL AND user_token != \'\'')
-      .all() as Array<Record<string, unknown>>;
-    for (const row of rows) {
-      const stored = String(row.user_token ?? '');
-      const storedBuf = Buffer.from(stored, 'utf8');
-      if (providedBuf.length === storedBuf.length && crypto.timingSafeEqual(providedBuf, storedBuf)) {
-        return this.mapProfileRow(row);
-      }
-    }
-    return null;
+    const row = this.db
+      .prepare('SELECT * FROM user_profiles WHERE user_token = ?')
+      .get(hashUserToken(clean)) as Record<string, unknown> | undefined;
+    return row ? this.mapProfileRow(row) : null;
   }
 
   public verifyUserToken(userId: string, token: string): UserProfile | null {
@@ -1369,7 +1372,7 @@ export class GuardianAngelDatabase {
       .prepare('SELECT * FROM user_profiles WHERE user_id = ?')
       .get(userId) as Record<string, unknown> | undefined;
     if (!row || !row.user_token) return null;
-    const providedBuf = Buffer.from(clean, 'utf8');
+    const providedBuf = Buffer.from(hashUserToken(clean), 'utf8');
     const storedBuf = Buffer.from(String(row.user_token), 'utf8');
     if (providedBuf.length !== storedBuf.length) return null;
     return crypto.timingSafeEqual(providedBuf, storedBuf) ? this.mapProfileRow(row) : null;
@@ -1382,7 +1385,7 @@ export class GuardianAngelDatabase {
     if (!clean) return null;
     this.db
       .prepare('UPDATE user_profiles SET user_token = ?, updated_at = ? WHERE user_id = ?')
-      .run(clean, new Date().toISOString(), userId);
+      .run(hashUserToken(clean), new Date().toISOString(), userId);
     return this.getUserProfile(userId);
   }
 
