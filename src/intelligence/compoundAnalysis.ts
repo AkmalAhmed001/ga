@@ -1107,8 +1107,10 @@ export function buildPortfolioWholePicture(params: {
         stakeTitle: priority.focusTitle,
         involvedAccessions: accs,
         relationshipCertainty: corr ? 'corroborated' : 'parallel_cooccurrence',
-        headline: `Converging pressure on Stake ${priority.slot} (${priority.focusTitle})`,
-        mechanism: `${colLabel(accs)} simultaneously touch ${spec.tickers.slice(0, 4).join(', ') || spec.benchmarks.join(', ')} under ${regimeLabelStr}.`,
+        headline: corr
+          ? `Converging pressure on Stake ${priority.slot} (${priority.focusTitle})`
+          : `Co-occurring pressure on Stake ${priority.slot} (${priority.focusTitle}, unlinked)`,
+        mechanism: `${colLabel(accs)} ${corr ? 'converge on' : 'independently touch'} ${spec.tickers.slice(0, 4).join(', ') || spec.benchmarks.join(', ')} under ${regimeLabelStr}.`,
         causalityNote: corr
           ? 'Linked via shared storyline or corroborated event reference; evaluate cumulative impact jointly.'
           : 'Independent parallel catalysts; co-occurrence does NOT imply one event caused the other.',
@@ -1123,8 +1125,10 @@ export function buildPortfolioWholePicture(params: {
         stakeTitle: priority.focusTitle,
         involvedAccessions: accs,
         relationshipCertainty: corr ? 'corroborated' : 'parallel_cooccurrence',
-        headline: `Converging supportive factors on Stake ${priority.slot} (${priority.focusTitle})`,
-        mechanism: `${colLabel(accs)} align on upward/stabilizing transmission for ${spec.benchmarks.join(', ')}.`,
+        headline: corr
+          ? `Converging supportive factors on Stake ${priority.slot} (${priority.focusTitle})`
+          : `Co-occurring supportive factors on Stake ${priority.slot} (${priority.focusTitle}, unlinked)`,
+        mechanism: `${colLabel(accs)} ${corr ? 'align on' : 'independently touch'} upward/stabilizing channels for ${spec.benchmarks.join(', ')}.`,
         causalityNote: corr
           ? 'Linked via shared storyline or corroborated reference.'
           : 'Separate verified developments evaluated jointly without implying causal linkage.',

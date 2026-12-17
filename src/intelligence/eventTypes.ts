@@ -167,7 +167,11 @@ function calculateSystemicSeverity(event: CentralPoolEvent, corroboration: numbe
   return Math.min(100, severity);
 }
 
-function calculateTransmissionPotential(category: EventCategory, severity: number): number {
+function calculateTransmissionPotential(
+  category: EventCategory,
+  severity: number,
+  corroboration = 100
+): number {
   const baseTransmission: Record<EventCategory, number> = {
     monetary_policy: 90,
     fiscal_policy: 70,
@@ -185,7 +189,10 @@ function calculateTransmissionPotential(category: EventCategory, severity: numbe
     infrastructure: 55,
     political_event: 40,
   };
-  return Math.min(100, baseTransmission[category] + severity * 0.2);
+  const raw = Math.min(100, baseTransmission[category] + severity * 0.2);
+  // Discount transmission potential when event-specific corroboration is weak (< 60)
+  const corroborationFactor = corroboration >= 60 ? 1 : 0.55 + 0.45 * (Math.max(0, corroboration) / 60);
+  return Math.round(raw * corroborationFactor);
 }
 
 function calculateTimeSensitivity(urgency: UrgencyLevel, category: EventCategory): number {
@@ -243,7 +250,7 @@ export function classifyAndScoreEvent(
   const urgency = classifyUrgency(text);
   const corroborationScore = calculateCorroboration(event.sources ?? []);
   const systemicSeverity = calculateSystemicSeverity(event, corroborationScore);
-  const transmissionPotential = calculateTransmissionPotential(category, systemicSeverity);
+  const transmissionPotential = calculateTransmissionPotential(category, systemicSeverity, corroborationScore);
   const timeSensitivity = calculateTimeSensitivity(urgency, category);
   const portfolioRelevance = calculatePortfolioRelevance(event, userSectors);
   const matchedSectors = userSectors

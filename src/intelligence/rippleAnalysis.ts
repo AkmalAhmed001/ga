@@ -1,4 +1,4 @@
-import { CentralPoolEvent, IntelligenceDomain, OpportunityAlert, PersonaSector, RippleAlert } from './types';
+import { CentralPoolEvent, IntelligenceDomain, OpportunityAlert, PersonaSector, RippleAlert, VerificationLevel } from './types';
 import { PERSONA_SECTORS } from '../config/personas';
 import { matchesWholeKeyword } from './textMatch';
 export type { OpportunityAlert, RippleAlert };
@@ -25,28 +25,28 @@ export const TRANSMISSION_GRAPH: RippleEdge[] = [
   { from: 'fx', to: 'shipping', mechanism: 'USD bunker fuel & charter freight cost conversion', typicalLagHours: 12, strength: 0.5, conditions: ['shipping', 'freight', 'tanker', 'bunker', 'maritime', 'port', 'container', 'cargo'] },
 
   { from: 'commodities', to: 'equities', mechanism: 'Input-cost & revenue repricing for producers, semis, and industrials', typicalLagHours: 1, strength: 0.72, conditions: ['crude', 'oil', 'brent', 'wti', 'gold', 'copper', 'gas', 'lng', 'diesel', 'energy', 'metal'] },
-  { from: 'commodities', to: 'rates', mechanism: 'Headline inflation breakevens → central bank reaction function', typicalLagHours: 2, strength: 0.62 },
+  { from: 'commodities', to: 'rates', mechanism: 'Headline inflation breakevens → central bank reaction function', typicalLagHours: 2, strength: 0.62, conditions: ['crude', 'oil', 'brent', 'wti', 'gas', 'lng', 'inflation', 'cpi', 'energy', 'gold', 'copper'] },
   { from: 'commodities', to: 'fx', mechanism: 'Energy/metals terms of trade → external balance & currency', typicalLagHours: 4, strength: 0.58, conditions: ['crude', 'oil', 'brent', 'lng', 'copper', 'gold', 'opec', 'import', 'export'] },
-  { from: 'commodities', to: 'shipping', mechanism: 'Physical cargo volume, rerouting & tanker charter rates', typicalLagHours: 6, strength: 0.7 },
-  { from: 'commodities', to: 'geopolitics', mechanism: 'Resource security → strategic sovereign policy (slow real-economy lag)', typicalLagHours: 336, strength: 0.4 },
+  { from: 'commodities', to: 'shipping', mechanism: 'Physical cargo volume, rerouting & tanker charter rates', typicalLagHours: 6, strength: 0.7, conditions: ['crude', 'oil', 'brent', 'lng', 'tanker', 'cargo', 'freight', 'shipping', 'port', 'maritime', 'strait', 'red sea', 'hormuz'] },
+  { from: 'commodities', to: 'geopolitics', mechanism: 'Resource security → strategic sovereign policy (slow real-economy lag)', typicalLagHours: 336, strength: 0.4, conditions: ['opec', 'sanction', 'embargo', 'export ban', 'strategic reserve', 'pipeline', 'strait', 'hormuz'] },
 
   { from: 'geopolitics', to: 'commodities', mechanism: 'Supply disruption risk premium in crude, LNG & gold (instant futures repricing)', typicalLagHours: 0, strength: 0.9, conditions: ['hormuz', 'red sea', 'iran', 'opec', 'sanction', 'tanker', 'conflict', 'strike', 'ukraine', 'russia', 'gulf', 'war'] },
   { from: 'geopolitics', to: 'shipping', mechanism: 'Chokepoint rerouting & marine war-risk insurance repricing', typicalLagHours: 2, strength: 0.9, conditions: ['hormuz', 'bab el-mandeb', 'red sea', 'suez', 'tanker', 'shipping', 'maritime', 'navy', 'escort', 'blockade', 'seizure'] },
   { from: 'geopolitics', to: 'equities', mechanism: 'Sanctions, export controls & defense demand (instant headline repricing)', typicalLagHours: 0.5, strength: 0.75, conditions: ['sanction', 'export control', 'entity list', 'tariff', 'taiwan', 'chip', 'semiconductor', 'defense', 'ban', 'china'] },
   { from: 'geopolitics', to: 'fx', mechanism: 'Safe-haven bid (USD, JPY, CHF) & capital flight flows', typicalLagHours: 0.5, strength: 0.8, conditions: ['conflict', 'escalation', 'sanction', 'war', 'strike', 'shutdown', 'threat', 'nuclear', 'missile'] },
-  { from: 'geopolitics', to: 'rates', mechanism: 'Flight-to-quality sovereign bid vs fiscal defense spending impulse', typicalLagHours: 1, strength: 0.6 },
-  { from: 'geopolitics', to: 'trade', mechanism: 'Tariffs, export restrictions & supply-chain reconfiguration', typicalLagHours: 2, strength: 0.8 },
+  { from: 'geopolitics', to: 'rates', mechanism: 'Flight-to-quality sovereign bid vs fiscal defense spending impulse', typicalLagHours: 1, strength: 0.6, conditions: ['central bank', 'inflation', 'oil', 'crude', 'defense', 'fiscal', 'bond', 'yield', 'sanction', 'tariff', 'war'] },
+  { from: 'geopolitics', to: 'trade', mechanism: 'Tariffs, export restrictions & supply-chain reconfiguration', typicalLagHours: 2, strength: 0.8, conditions: ['tariff', 'trade', 'export', 'import', 'customs', 'quota', 'sanction', 'supply chain', 'semiconductor', 'chip', 'wto'] },
 
-  { from: 'trade', to: 'equities', mechanism: 'Tariff margin impact & export-control revenue repricing (immediate equity reaction)', typicalLagHours: 0.5, strength: 0.78 },
-  { from: 'trade', to: 'shipping', mechanism: 'Front-loading shipments, route shifts & port throughput changes', typicalLagHours: 24, strength: 0.6 },
-  { from: 'trade', to: 'geopolitics', mechanism: 'Bilateral retaliation & diplomatic friction cycles', typicalLagHours: 72, strength: 0.5 },
+  { from: 'trade', to: 'equities', mechanism: 'Tariff margin impact & export-control revenue repricing (immediate equity reaction)', typicalLagHours: 0.5, strength: 0.78, conditions: ['tariff', 'export', 'import', 'revenue', 'margin', 'chip', 'semiconductor', 'auto', 'retail', 'tech', 'supply chain'] },
+  { from: 'trade', to: 'shipping', mechanism: 'Front-loading shipments, route shifts & port throughput changes', typicalLagHours: 24, strength: 0.6, conditions: ['shipping', 'port', 'freight', 'container', 'cargo', 'maritime', 'customs', 'tariff', 'reroute'] },
+  { from: 'trade', to: 'geopolitics', mechanism: 'Bilateral retaliation & diplomatic friction cycles', typicalLagHours: 72, strength: 0.5, conditions: ['retaliation', 'diplomatic', 'sanction', 'tariff', 'treaty', 'summit', 'trade war', 'ban'] },
 
-  { from: 'shipping', to: 'commodities', mechanism: 'Freight & war-risk insurance → landed commodity cost (physical lag)', typicalLagHours: 24, strength: 0.55 },
-  { from: 'shipping', to: 'equities', mechanism: 'Inventory lead-times & working capital margin pressure', typicalLagHours: 48, strength: 0.45 },
+  { from: 'shipping', to: 'commodities', mechanism: 'Freight & war-risk insurance → landed commodity cost (physical lag)', typicalLagHours: 24, strength: 0.55, conditions: ['crude', 'oil', 'lng', 'gas', 'grain', 'cargo', 'tanker', 'freight', 'bunker', 'fuel'] },
+  { from: 'shipping', to: 'equities', mechanism: 'Inventory lead-times & working capital margin pressure', typicalLagHours: 48, strength: 0.45, conditions: ['inventory', 'supply chain', 'container', 'freight', 'retail', 'auto', 'margin', 'port', 'delay'] },
 
   { from: 'regulatory', to: 'equities', mechanism: 'Capital rules, antitrust remedies & licensing → ROE/multiple repricing', typicalLagHours: 1, strength: 0.65, conditions: ['bank', 'basel', 'doj', 'ftc', 'antitrust', 'sec', 'crypto', 'fdic', 'regulator', 'fine'] },
-  { from: 'regulatory', to: 'credit', mechanism: 'Risk-weight changes → corporate/bank issuance economics', typicalLagHours: 24, strength: 0.68 },
-  { from: 'regulatory', to: 'crypto', mechanism: 'Custody, stablecoin & spot ETF perimeter definition', typicalLagHours: 0.5, strength: 0.82 },
+  { from: 'regulatory', to: 'credit', mechanism: 'Risk-weight changes → corporate/bank issuance economics', typicalLagHours: 24, strength: 0.68, conditions: ['bank', 'credit', 'bond', 'basel', 'capital', 'fdic', 'lending', 'debt', 'issuance', 'loan'] },
+  { from: 'regulatory', to: 'crypto', mechanism: 'Custody, stablecoin & spot ETF perimeter definition', typicalLagHours: 0.5, strength: 0.82, conditions: ['crypto', 'bitcoin', 'btc', 'eth', 'stablecoin', 'etf', 'sec', 'cftc', 'custody', 'exchange', 'token', 'digital asset'] },
 
   { from: 'crypto', to: 'equities', mechanism: 'High-beta retail & liquidity sentiment proxy', typicalLagHours: 1, strength: 0.55, conditions: ['etf', 'outflow', 'inflow', 'liquidation', 'coinbase', 'binance', 'exchange', 'selloff', 'depeg', 'bankruptcy', 'insolvency', 'custody', 'sec', 'hack', 'exploit'] },
   { from: 'crypto', to: 'fx', mechanism: 'Stablecoin reserve flows → short-end Treasury / USD demand', typicalLagHours: 24, strength: 0.3, conditions: ['stablecoin', 'usdt', 'usdc', 'tether', 'circle', 'depeg', 'treasury reserve', 'reserve'] },
@@ -55,8 +55,8 @@ export const TRANSMISSION_GRAPH: RippleEdge[] = [
   { from: 'equities', to: 'fx', mechanism: 'Cross-border equity flows & risk-off rebalancing → safe-haven FX demand', typicalLagHours: 1, strength: 0.58, conditions: ['equity', 'equities', 'stock', 'stocks', 'nasdaq', 's&p', 'selloff', 'rally', 'drawdown', 'volatility', 'vix', 'risk-off', 'crash', 'rebalancing', 'earnings'] },
   { from: 'equities', to: 'rates', mechanism: 'Sharp equity repricing → flight-to-quality sovereign yield bid', typicalLagHours: 1, strength: 0.55, conditions: ['equity', 'equities', 'stock', 'stocks', 'nasdaq', 's&p', 'selloff', 'drawdown', 'volatility', 'vix', 'risk-off', 'crash'] },
 
-  { from: 'credit', to: 'equities', mechanism: 'Credit spread widening → corporate funding cost & bank loss provisions', typicalLagHours: 2, strength: 0.58 },
-  { from: 'credit', to: 'rates', mechanism: 'Credit stress → flight-to-quality & central bank liquidity expectations', typicalLagHours: 1, strength: 0.65 },
+  { from: 'credit', to: 'equities', mechanism: 'Credit spread widening → corporate funding cost & bank loss provisions', typicalLagHours: 2, strength: 0.58, conditions: ['credit', 'spread', 'default', 'bank', 'bond', 'funding', 'insolvency', 'downgrade', 'debt', 'loan'] },
+  { from: 'credit', to: 'rates', mechanism: 'Credit stress → flight-to-quality & central bank liquidity expectations', typicalLagHours: 1, strength: 0.65, conditions: ['credit', 'spread', 'default', 'liquidity', 'central bank', 'fed', 'ecb', 'sbp', 'treasury', 'yield', 'stress'] },
 ];
 
 export function inferDomainFromEvent(event: CentralPoolEvent): string {
@@ -128,8 +128,14 @@ export function analyzeRipples(
   const bestConfidenceByDomain = new Map<string, number>();
   const eventText = `${event.headline} ${event.sections?.event ?? ''} ${event.keywords.join(' ')}`;
 
+  const evidenceMultiplier =
+    event.verificationLevel === VerificationLevel.CORROBORATED
+      ? 1.0
+      : event.verificationLevel === VerificationLevel.PRIMARY_OFFICIAL
+        ? 0.9
+        : 0.75;
   const queue: Array<{ domain: string; path: string[]; mechanisms: string[]; lag: number; confidence: number }> = [
-    { domain: eventDomain, path: [eventDomain], mechanisms: [], lag: 0, confidence: 1.0 }
+    { domain: eventDomain, path: [eventDomain], mechanisms: [], lag: 0, confidence: evidenceMultiplier }
   ];
 
   while (queue.length > 0) {

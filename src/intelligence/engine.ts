@@ -1033,9 +1033,9 @@ export function buildDirectVerifiedWireFallback(params: {
 
   return sanitizeAdvisoryLanguage({
     event: verifiedFacts.join(' '),
-    verification: `Direct Verified Wire · ${params.sourceName} (${params.authorityTier}) · ${publishedUtc} UTC${
-      params.sourceUrl ? ` · ${params.sourceUrl}` : ''
-    }`,
+    verification: `Direct Verified Wire · ${params.sourceName} (${params.authorityTier}${
+      params.authorityTier !== 'Primary Official' ? ' — single-feed ingestion' : ''
+    }) · ${publishedUtc} UTC${params.sourceUrl ? ` · ${params.sourceUrl}` : ''}`,
     context: `Active market direction (${marketLine}).`,
     relevance: `Matched basket tags: ${
       matchedTags.length > 0 ? matchedTags.join(', ') : params.domain
@@ -3657,7 +3657,7 @@ if (!isRoutineCommentary && !isCounterNarcotics && !isGenericPoliticalStatement 
 
   const whyItMatters = scrubText(
     analysisMode === 'direct_verified_wire'
-      ? `${eventSpecificCausalConnection}. Logged factually via Direct Verified Wire without speculative market conclusions.`
+      ? `Inferred exposure link (rule-based, not source-stated): ${eventSpecificCausalConnection}. Source release logged via Direct Verified Wire without AI consequence commentary.`
       : isChinaAiEvent
         ? `${eventSpecificCausalConnection}. Requires balanced evaluation of both competitive pricing pressure and compute demand expansion.`
         : `${eventSpecificCausalConnection}.`

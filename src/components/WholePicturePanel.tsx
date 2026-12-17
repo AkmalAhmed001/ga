@@ -135,22 +135,28 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
           {wholePicture.interactions.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
               {wholePicture.interactions.slice(0, 6).map((item, idx) => {
+                const isUnlinkedParallel =
+                  item.kind === 'reinforcing' && item.relationshipCertainty === 'parallel_cooccurrence';
                 const badgeBg =
                   item.kind === 'regime_conflict'
                     ? '#FFEDD5'
-                    : item.kind === 'reinforcing'
-                      ? '#FEF2F2'
-                      : item.kind === 'offsetting'
-                        ? '#FFFBEB'
-                        : '#EFF6FF';
+                    : isUnlinkedParallel
+                      ? '#FAF9F6'
+                      : item.kind === 'reinforcing'
+                        ? '#FEF2F2'
+                        : item.kind === 'offsetting'
+                          ? '#FFFBEB'
+                          : '#EFF6FF';
                 const badgeText =
                   item.kind === 'regime_conflict'
                     ? '#9A3412'
-                    : item.kind === 'reinforcing'
-                      ? '#9B1C1C'
-                      : item.kind === 'offsetting'
-                        ? '#92400E'
-                        : '#1B3B6F';
+                    : isUnlinkedParallel
+                      ? '#57534E'
+                      : item.kind === 'reinforcing'
+                        ? '#9B1C1C'
+                        : item.kind === 'offsetting'
+                          ? '#92400E'
+                          : '#1B3B6F';
                 const certLabel =
                   item.relationshipCertainty === 'evidenced_domino'
                     ? 'Evidenced Domino'
@@ -161,7 +167,7 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
                         : item.relationshipCertainty === 'theoretical_channel' ||
                             item.relationshipCertainty === 'structural_path'
                           ? 'Theoretical Channel (Unverified)'
-                          : 'Parallel';
+                          : 'Parallel (Unlinked)';
                 return (
                   <div
                     key={`${item.kind}-${item.stakeSlot}-${idx}`}

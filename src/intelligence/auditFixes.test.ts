@@ -772,3 +772,54 @@ test('Deep review fixes: yield bps anticipation, BoJ/USDJPY divergence, multi-se
   ]);
   assert.equal(negatedStagflation.code, 'NONE', 'Negated recession/stagflation phrase must not trigger STAGFLATION_RISK');
 });
+
+test('Evidence-discounted transmissionPotential, ripple confidence, and Direct Wire Developing provenance', async () => {
+  const { classifyAndScoreEvent } = await import('./eventTypes.js');
+  const { analyzeRipples } = await import('./rippleAnalysis.js');
+  const { buildDirectVerifiedWireFallback } = await import('./engine.js');
+
+  // 1. Weak single-source financial_stability item must NOT hit 99/100 transmissionPotential
+  const weakStabilityEvent = makeEvent({
+    headline: 'Regional bank liquidity stress sparks systemic risk chatter',
+    globalSignificance: 55,
+    sources: [
+      {
+        title: 'Unconfirmed blog post',
+        publisher: 'Market Chatter',
+        tier: 'Market Data',
+        publishedAt: '2026-12-07T17:00:00.000Z',
+      },
+    ],
+  });
+  const classified = classifyAndScoreEvent(weakStabilityEvent, [PERSONA_SECTORS.us_rates]);
+  assert.ok(
+    classified.classification.transmissionPotential < 80,
+    `Expected discounted transmissionPotential < 80 for low corroboration, got ${classified.classification.transmissionPotential}`
+  );
+
+  // 2. Developing verification discounts ripple confidence (0.62x multiplier)
+  const developingRippleEvent = makeEvent({
+    headline: 'Strait of Hormuz tanker disruption spikes crude oil prices',
+    verificationLevel: VerificationLevel.DEVELOPING,
+    globalSignificance: 82,
+    keywords: ['oil', 'crude', 'hormuz', 'shipping'],
+  });
+  const devRipples = analyzeRipples(developingRippleEvent, [PERSONA_SECTORS.g20_geopolitics], 2);
+  assert.ok(devRipples.length > 0);
+  assert.ok(
+    devRipples.every((r) => r.confidence < 0.65),
+    `Developing event ripple confidence must be discounted (< 0.65), got ${devRipples.map((r) => r.confidence).join(', ')}`
+  );
+
+  // 3. Direct Verified Wire fallback clarifies Developing single-feed provenance
+  const sections = buildDirectVerifiedWireFallback({
+    headline: 'Single-wire report on regional bank funding',
+    sourceName: 'Example Wire',
+    authorityTier: 'Market Data',
+    publishedAt: '2026-12-07T17:00:00.000Z',
+    domain: IntelligenceDomain.GEOPOLITICS,
+    region: 'US',
+    matchedBasketTags: ['banking'],
+  });
+  assert.match(sections.verification, /single-feed ingestion/i);
+});
