@@ -368,7 +368,7 @@ guardian-angel-v2/
     │   ├── pakistanEnhancements.ts   # OGRA notification parser
     │   ├── autoCalibration.ts        # Opt-in daily weight calibration module
     │   ├── seedData.ts               # 14 seeded isolated personas + sample Central Pool
-    │   └── *.test.ts                 # 8 automated test suites (73 tests total)
+    │   └── *.test.ts                 # 13 automated test files (117 tests total)
     ├── server/
     │   ├── db.ts                     # SQLite WAL persistence (12 tables)
     │   ├── multiSourceCollector.ts   # Allowlisted HTTPS collector, Yahoo/FRED & Gemini
@@ -422,7 +422,7 @@ NODE_ENV=production npm start
 | `npm start` | Run `tsx server.ts` (serves static `dist/` when `NODE_ENV=production`) |
 | `npm run build` | Production Vite SPA build to `dist/` |
 | `npm run lint` | Strict TypeScript type-check (`tsc --noEmit`) |
-| `npm test` | Run all **73** automated unit & integration tests across 8 suites |
+| `npm test` | Run all **117** automated unit & integration tests across 13 test files |
 | `npm run replay` | Deterministic offline 9-fixture × 14-persona replay (`126` audit entries) |
 | `npm run check:feeds` | Live HTTP verification of every enabled RSS/Atom/JSON source |
 | `npm run audit:daily` | 3-check operational health, alert restraint & zero-advisory compliance audit |
@@ -434,7 +434,7 @@ NODE_ENV=production npm start
 All quality gates run automatically on every push and pull request via `.github/workflows/ci.yml`:
 
 - **`npm run lint`**: `0` TypeScript errors.
-- **`npm test`**: **73 / 73 tests passing** across:
+- **`npm test`**: **117 / 117 tests passing** across 13 test files (`package.json` is the source of truth), including:
   - `engine.test.ts` — Core scoring, corroboration & compliance
   - `feeds.test.ts` — Feed registry & XML parser hygiene
   - `v2.test.ts` — SQLite WAL persistence, Gate-1 SHA-256 idempotency, cooldown escalation, SSRF allowlist, SEC 8-K gate, Multi-Lens schema, `429` fallback
@@ -442,6 +442,9 @@ All quality gates run automatically on every push and pull request via `.github/
   - `attention-worthy.test.ts` — Two-speed routing & strictly read-only comparison matrix
   - `real-world-validation.test.ts` — 6 end-to-end macro/geopolitical evolution scenarios
   - `archetypeEngine.test.ts` — 36 archetypes, `PERSONA_SECTORS` referential integrity, live Yahoo/FRED regime snapshot derivation, T+24h outcome maturation, per-persona ripple activation
+  - `institutionalIntegrity.test.ts`, `auditFixes.test.ts`, `analyticalQuality.test.ts` — Point-in-time replay without lookahead, daily-cap/timezone/cooldown fixes, analytical-quality gates
+  - `dossierExport.test.ts` — Dossier export
+  - `src/server/hardening.test.ts` — Auth (admin + per-user tokens, production fail-closed), CORS, SSRF/webhook safety, advisory filter, database export redaction
   - `compoundAnalysis.test.ts` — Neutrality/bias/4-gram copy-paste auditor, `CONFIRMED`/`DIVERGENT`/`UNCONFIRMED_FLAT` market checks, 14-day storyline stage shifts, 14-persona Whole-Picture matrix + `queueHash` caching, empirical scorecard, macro calendar & 90-day pruning
 - **`npm run replay`**: Proves idempotent dedup, cooldown suppression, `>= 15pt` escalation into `>= 90`, and exact `9 × 14 = 126` `decision_audit` rows with `0` advisory violations.
 - **`npm run audit:daily`**: Inspects the live SQLite DB and JSONL telemetry for source health, missed/over-triggered alerts, and non-advisory compliance across all 14 personas.
@@ -454,8 +457,10 @@ All quality gates run automatically on every push and pull request via `.github/
 - **SSRF Protection**: Every outbound `fetch` checks `isAllowlistedHttpsUrl()` (`https:` protocol + exact allowlisted host).
 - **XSS / XML Safety**: External feed text is stripped of all HTML/XML tags and scripts before persistence; zero external XML parser libraries (no XXE entity expansion).
 - **Timing-Safe Token Auth**: `ADMIN_SWEEP_TOKEN` is verified with `crypto.timingSafeEqual`.
+- **Per-User Access Tokens**: Admins issue `ga-tok-…` tokens via `POST /api/auth/generate-token`; users send them as `x-user-token` or `Authorization: Bearer`, and can read or edit only their own profile. In production, per-user reads require auth by default (`REQUIRE_PROFILE_READ_AUTH`).
+- **Rate limiting & CORS**: `/api` is rate limited, and the sweep endpoint has its own stricter limit. Behind a load balancer set `TRUST_PROXY` correctly so limits apply per client IP.
 - **Non-Root Container**: `Dockerfile` runs as the unprivileged `node` user with a built-in `/api/health` Docker healthcheck.
-- **Note for Public Hosting**: Put `PUT /api/profiles/:userId` behind reverse-proxy auth, Cognito, or VPN if exposing the instance on the public internet.
+- **Note for Public Hosting**: Set a strong `ADMIN_SWEEP_TOKEN` (startup fails closed in production without one) and serve over HTTPS. Profile edits are already scoped to the owner's token or the admin token.
 
 ### Docker Compose Deployment
 ```bash
