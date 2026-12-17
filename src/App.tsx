@@ -35,6 +35,9 @@ const PrioritiesView = lazy(() =>
 const ArchitectureView = lazy(() =>
   import('./components/ArchitectureView').then((m) => ({ default: m.ArchitectureView }))
 );
+const QualityReviewsView = lazy(() =>
+  import('./components/QualityReviewsView').then((m) => ({ default: m.QualityReviewsView }))
+);
 
 const PROFILE_STORAGE_KEY = 'guardian-angel-active-user-v2';
 
@@ -105,30 +108,15 @@ export default function App() {
 
   // Strictly in-memory admin bearer token (never stored in localStorage or baked via VITE_*)
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [userToken, setUserToken] = useState<string | null>(null);
   const [adminAuthConfigured, setAdminAuthConfigured] = useState<boolean>(false);
   const [privateDataLocked, setPrivateDataLocked] = useState<boolean>(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authPromptReason, setAuthPromptReason] = useState<string | null>(null);
 
-  const openAuthPrompt = useCallback((reason: string) => {
-    setAuthPromptReason(reason);
-    setAdminAuthConfigured(true);
-    setIsAuthModalOpen(true);
-  }, []);
-
-  const activeProfile: UserProfile = useMemo(() => {
-    return (
-      profiles.find((p) => p.id === activeUserId) ??
-      profiles[0] ??
-      DEFAULT_USER_PROFILE
-    );
-  }, [profiles, activeUserId]);
-
-  const userSectors = useMemo(() => getProfileSectors(activeProfile), [activeProfile]);
-
   const fetchBriefingsForUser = useCallback(
     async (userId: string, tokenOverride?: string | null) => {
-      const effectiveToken = tokenOverride !== undefined ? tokenOverride : adminToken;
+      const effectiveToken = tokenOverride !== undefined ? tokenOverride : (adminToken ?? userToken);
       try {
         const res = await fetch(`/api/briefings/${encodeURIComponent(userId)}`, {
           headers: buildAuthHeaders(effectiveToken),
@@ -154,13 +142,77 @@ export default function App() {
         // Fallback to local deterministic evaluation if offline
       }
     },
+    [adminToken, userToken]
+  );
+
+  const handleUserLogin = useCallback(async (userId: string, token: string) => {
+    const res = await fetch('/api/auth/user-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: userId || undefined, userToken: token }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Invalid user access token.');
+    }
+    const data = await res.json();
+    const resolvedUserId: string = data.profile?.id ?? userId;
+    setAdminToken(null);
+    setUserToken(token);
+    if (resolvedUserId) {
+      setActiveUserId(resolvedUserId);
+    }
+    if (data.profile) {
+      setProfiles([data.profile as UserProfile]);
+    }
+    setInitialized(true);
+    setPrivateDataLocked(false);
+    setAuthPromptReason(null);
+    if (resolvedUserId) {
+      await fetchBriefingsForUser(resolvedUserId, token);
+    }
+  }, [fetchBriefingsForUser]);
+
+  const handleGenerateUserToken = useCallback(
+    async (userId: string): Promise<string> => {
+      const res = await fetch('/api/auth/generate-token', {
+        method: 'POST',
+        headers: buildAuthHeaders(adminToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ userId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.userToken) {
+        throw new Error(
+          typeof data?.error === 'string' && data.error
+            ? data.error
+            : `Failed to issue token (HTTP ${res.status}).`
+        );
+      }
+      return String(data.userToken);
+    },
     [adminToken]
   );
+
+  const openAuthPrompt = useCallback((reason: string) => {
+    setAuthPromptReason(reason);
+    setAdminAuthConfigured(true);
+    setIsAuthModalOpen(true);
+  }, []);
+
+  const activeProfile: UserProfile = useMemo(() => {
+    return (
+      profiles.find((p) => p.id === activeUserId) ??
+      profiles[0] ??
+      DEFAULT_USER_PROFILE
+    );
+  }, [profiles, activeUserId]);
+
+  const userSectors = useMemo(() => getProfileSectors(activeProfile), [activeProfile]);
 
   const syncServerState = useCallback(
     async (targetUserId?: string, tokenOverride?: string | null) => {
       const uid = targetUserId ?? activeUserId;
-      const effectiveToken = tokenOverride !== undefined ? tokenOverride : adminToken;
+      const effectiveToken = tokenOverride !== undefined ? tokenOverride : (adminToken ?? userToken);
       const authHeaders = buildAuthHeaders(effectiveToken);
       try {
         const [healthRes, poolRes, marketRes, sourcesRes, profilesRes, briefingsRes] =
@@ -230,7 +282,7 @@ export default function App() {
         // Retain deterministic state if server is temporarily unreachable
       }
     },
-    [activeUserId, adminToken]
+    [activeUserId, adminToken, userToken]
   );
 
   // Hydrate durable SQLite Central Bible, isolated profiles, market context, and source health
@@ -254,14 +306,17 @@ export default function App() {
     if (!res.ok) {
       throw new Error(`Unable to verify token (HTTP ${res.status}).`);
     }
+    setUserToken(null);
     setAdminToken(candidateToken);
     setPrivateDataLocked(false);
     setAuthPromptReason(null);
     await syncServerState(activeUserId, candidateToken);
   };
 
-  const handleLockAdmin = () => {
+  const handleLockSession = () => {
     setAdminToken(null);
+    setUserToken(null);
+    setProfiles(SEED_USER_PROFILES);
     setServerDistribution(null);
     setServerWholePicture(null);
     void syncServerState(activeUserId, null);
@@ -283,13 +338,13 @@ export default function App() {
   const handleSaveProfile = async (updated: UserProfile) => {
     const res = await fetch(`/api/profiles/${encodeURIComponent(updated.id)}`, {
       method: 'PUT',
-      headers: buildAuthHeaders(adminToken, { 'Content-Type': 'application/json' }),
+      headers: buildAuthHeaders(adminToken ?? userToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(updated),
     });
 
     if (res.status === 401) {
-      openAuthPrompt('Admin bearer token is required to save profile changes in production.');
-      throw new Error('Admin token required to save profile changes (401 Unauthorized).');
+      openAuthPrompt('Admin or matching external user token is required to save profile changes.');
+      throw new Error('Authentication required to save profile changes (401 Unauthorized).');
     }
 
     const payload = await res.json().catch(() => ({}));
@@ -390,13 +445,18 @@ export default function App() {
 
       const summary = payload.summary;
       if (summary) {
+        const aiDetail =
+          summary.aiStatus === 'quota-limited'
+            ? 'Gemini AI enrichment skipped (quota exceeded); official RSS and market feeds updated normally.'
+            : summary.aiStatus === 'unavailable' && typeof summary.note === 'string' && /gemini/i.test(summary.note)
+              ? summary.note
+              : '';
         setSweepFeedback({
-          type: 'info',
-          message: `${summary.sourcesSucceeded} of ${summary.sourcesTotal} live feeds synced · ${summary.addedCount} new filing${summary.addedCount === 1 ? '' : 's'} admitted · ${summary.deduplicatedCount} corroborated. ${
-            summary.aiStatus === 'quota-limited'
-              ? 'Gemini AI enrichment skipped (quota exceeded); official RSS and market feeds updated normally.'
-              : ''
-          }`.trim(),
+          type: summary.trigger === 'single-source' && summary.aiStatus === 'unavailable' ? 'error' : 'info',
+          message:
+            summary.trigger === 'single-source' && aiDetail
+              ? aiDetail
+              : `${summary.sourcesSucceeded} of ${summary.sourcesTotal} live feeds synced · ${summary.addedCount} new filing${summary.addedCount === 1 ? '' : 's'} admitted · ${summary.deduplicatedCount} corroborated.${aiDetail ? ` ${aiDetail}` : ''}`.trim(),
         });
       }
     } catch {
@@ -471,11 +531,17 @@ export default function App() {
         </Suspense>
         <AdminAuthModal
           open={isAuthModalOpen}
-          isUnlocked={Boolean(adminToken)}
+          isUnlocked={Boolean(adminToken || userToken)}
+          authRole={adminToken ? 'admin' : userToken ? 'user' : null}
+          adminAuthConfigured={adminAuthConfigured}
           reason={authPromptReason}
+          profiles={profiles}
+          activeUserId={activeUserId}
           onClose={() => setIsAuthModalOpen(false)}
           onUnlock={handleUnlockAdmin}
-          onLock={handleLockAdmin}
+          onLock={handleLockSession}
+          onUserLogin={handleUserLogin}
+          onGenerateUserToken={handleGenerateUserToken}
         />
       </>
     );
@@ -491,8 +557,9 @@ export default function App() {
         onSelectProfile={handleSelectProfile}
         onRunSweep={() => handleRunSweep()}
         isSweeping={isSweeping}
-        adminUnlocked={Boolean(adminToken)}
+        adminUnlocked={Boolean(adminToken || userToken)}
         adminAuthConfigured={adminAuthConfigured}
+        authRole={adminToken ? 'admin' : userToken ? 'user' : null}
         onOpenAdminAuth={() => {
           setAuthPromptReason(null);
           setIsAuthModalOpen(true);
@@ -581,6 +648,19 @@ export default function App() {
           </Suspense>
         )}
 
+        {activeTab === 'reviews' && (
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <QualityReviewsView
+              profiles={profiles}
+              activeProfile={activeProfile}
+              poolEvents={poolEvents}
+              marketContext={marketContext}
+              adminToken={adminToken ?? userToken}
+              onOpenAdminAuth={openAuthPrompt}
+            />
+          </Suspense>
+        )}
+
         {activeTab === 'architecture' && (
           <Suspense fallback={<ViewLoadingFallback />}>
             <ArchitectureView />
@@ -590,11 +670,17 @@ export default function App() {
 
       <AdminAuthModal
         open={isAuthModalOpen}
-        isUnlocked={Boolean(adminToken)}
+        isUnlocked={Boolean(adminToken || userToken)}
+        authRole={adminToken ? 'admin' : userToken ? 'user' : null}
+        adminAuthConfigured={adminAuthConfigured}
         reason={authPromptReason}
+        profiles={profiles}
+        activeUserId={activeUserId}
         onClose={() => setIsAuthModalOpen(false)}
         onUnlock={handleUnlockAdmin}
-        onLock={handleLockAdmin}
+        onLock={handleLockSession}
+        onUserLogin={handleUserLogin}
+        onGenerateUserToken={handleGenerateUserToken}
       />
 
       <footer className="border-t border-[#E2DDD5] bg-[#F8F6F1] mt-16">

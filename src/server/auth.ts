@@ -2,6 +2,20 @@ import crypto from 'crypto';
 
 export interface AuthHeaderLookup {
   header(name: string): string | undefined;
+  params?: { userId?: string };
+  query?: { userId?: string };
+  body?: { userId?: string };
+  authContext?: RequestAuthContext;
+}
+
+export interface UserTokenLookup {
+  getUserProfileByToken?(token: string): { id: string } | null;
+}
+
+export interface RequestAuthContext {
+  authorized: boolean;
+  role: 'admin' | 'user' | 'anonymous';
+  userId?: string;
 }
 
 const PLACEHOLDER_TOKENS = new Set([
@@ -20,6 +34,16 @@ export function isAdminTokenConfigured(
 ): boolean {
   const configuredToken = (env.ADMIN_SWEEP_TOKEN ?? '').trim();
   return configuredToken.length >= 8 && !PLACEHOLDER_TOKENS.has(configuredToken);
+}
+
+function extractProvidedUserToken(req: AuthHeaderLookup): string {
+  const explicit = (req.header('x-user-token') ?? '').trim();
+  if (explicit) return explicit;
+  const authHeader = req.header('authorization') ?? '';
+  if (authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return '';
 }
 
 /**
@@ -54,10 +78,78 @@ export function isValidAdminRequest(
 }
 
 /**
+ * Validates external user access token against user profiles and verifies scope.
+ */
+export function resolveUserTokenProfile(
+  req: AuthHeaderLookup,
+  db?: UserTokenLookup | null
+): { id: string } | null {
+  if (!db || typeof db.getUserProfileByToken !== 'function') return null;
+  const provided = extractProvidedUserToken(req);
+  if (!provided) return null;
+  const profile = db.getUserProfileByToken(provided);
+  if (!profile) return null;
+
+  const requestedUserId = req.params?.userId ?? req.query?.userId ?? req.body?.userId;
+  if (requestedUserId && requestedUserId !== profile.id) {
+    return null;
+  }
+  return profile;
+}
+
+export function isValidUserTokenRequest(
+  req: AuthHeaderLookup,
+  db?: UserTokenLookup | null
+): boolean {
+  return resolveUserTokenProfile(req, db) !== null;
+}
+
+/**
+ * Resolves full authentication role ('admin' | 'user' | 'anonymous') and enforces per-user scope.
+ */
+export function resolveRequestAuth(
+  req: AuthHeaderLookup,
+  db?: UserTokenLookup | null,
+  env: Record<string, string | undefined> = process.env
+): RequestAuthContext {
+  // Check explicit user token if present in dev mode when admin token isn't configured,
+  // or when admin token check doesn't match an admin secret.
+  const hasExplicitUserHeader = Boolean((req.header('x-user-token') ?? '').trim());
+  const providedToken = extractProvidedUserToken(req);
+  const adminConfigured = isAdminTokenConfigured(env);
+
+  if (!hasExplicitUserHeader && (adminConfigured || env.NODE_ENV === 'production')) {
+    if (isValidAdminRequest(req, env)) {
+      return { authorized: true, role: 'admin' };
+    }
+  }
+
+  if (providedToken) {
+    const profile = db?.getUserProfileByToken?.(providedToken) ?? null;
+    if (profile) {
+      const requestedUserId = req.params?.userId ?? req.query?.userId ?? req.body?.userId;
+      if (requestedUserId && requestedUserId !== profile.id) {
+        return { authorized: false, role: 'anonymous' };
+      }
+      return { authorized: true, role: 'user', userId: profile.id };
+    }
+    // If an explicit user token was supplied in dev without admin config, fail closed instead of falling back to open dev admin.
+    if (hasExplicitUserHeader || providedToken.startsWith('ga-tok-')) {
+      return { authorized: false, role: 'anonymous' };
+    }
+  }
+
+  if (isValidAdminRequest(req, env)) {
+    return { authorized: true, role: 'admin' };
+  }
+
+  return { authorized: false, role: 'anonymous' };
+}
+
+/**
  * Whether per-user reads (profiles, briefings, history, replay, audit, quality reviews)
- * require the admin bearer token.
- * - Production: ON by default; only an explicit `REQUIRE_PROFILE_READ_AUTH=false` opts out
- *   (public read-only preview mode).
+ * require authentication.
+ * - Production: ON by default; only an explicit `REQUIRE_PROFILE_READ_AUTH=false` opts out.
  * - Dev/test: OFF by default; `REQUIRE_PROFILE_READ_AUTH=true` opts in.
  */
 export function isProfileReadAuthRequired(
@@ -70,22 +162,46 @@ export function isProfileReadAuthRequired(
 
 export function isProfileReadAuthorized(
   req: AuthHeaderLookup,
+  db?: UserTokenLookup | null,
   env: Record<string, string | undefined> = process.env
 ): boolean {
-  return isProfileReadAuthRequired(env) ? isValidAdminRequest(req, env) : true;
+  const ctx = resolveRequestAuth(req, db, env);
+  req.authContext = ctx;
+  if (ctx.authorized) return true;
+  if (!isProfileReadAuthRequired(env) && !extractProvidedUserToken(req)) {
+    req.authContext = { authorized: true, role: 'admin' };
+    return true;
+  }
+  return false;
 }
 
-interface MiddlewareResponse {
-  status(code: number): { json(body: unknown): unknown };
-}
-
-/** Express middleware: admin bearer token required (all mutations). */
+/** Express middleware: admin bearer token required (system sweeps, scheduler, token issuance). */
 export function requireAdminAuth(
   env: Record<string, string | undefined> = process.env
-) {
-  return (req: AuthHeaderLookup, res: MiddlewareResponse, next: () => void): void => {
+): any {
+  return (req: any, res: any, next: any): void => {
     if (!isValidAdminRequest(req, env)) {
       res.status(401).json({ error: 'Unauthorized: admin token required.', authRequired: true });
+      return;
+    }
+    req.authContext = { authorized: true, role: 'admin' };
+    next();
+  };
+}
+
+/** Express middleware: allows admin OR an authenticated external user scoped to their own userId. */
+export function requireUserOrAdminAuth(
+  db?: UserTokenLookup | null,
+  env: Record<string, string | undefined> = process.env
+): any {
+  return (req: any, res: any, next: any): void => {
+    const ctx = resolveRequestAuth(req, db, env);
+    req.authContext = ctx;
+    if (!ctx.authorized) {
+      res.status(401).json({
+        error: 'Unauthorized: admin token or matching external user token required.',
+        authRequired: true,
+      });
       return;
     }
     next();
@@ -94,11 +210,15 @@ export function requireAdminAuth(
 
 /** Express middleware: gate for every per-user / stake-derived read route. */
 export function requireProfileReadAuth(
+  db?: UserTokenLookup | null,
   env: Record<string, string | undefined> = process.env
-) {
-  return (req: AuthHeaderLookup, res: MiddlewareResponse, next: () => void): void => {
-    if (!isProfileReadAuthorized(req, env)) {
-      res.status(401).json({ error: 'Unauthorized: private per-user data requires the admin token.', authRequired: true });
+): any {
+  return (req: any, res: any, next: any): void => {
+    if (!isProfileReadAuthorized(req, db, env)) {
+      res.status(401).json({
+        error: 'Unauthorized: private per-user data requires admin or valid external user token.',
+        authRequired: true,
+      });
       return;
     }
     next();

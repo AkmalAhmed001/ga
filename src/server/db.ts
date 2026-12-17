@@ -224,6 +224,7 @@ export class GuardianAngelDatabase {
         convenience_window TEXT DEFAULT '08:00',
         timezone TEXT DEFAULT 'Asia/Karachi',
         allow_critical_override INTEGER DEFAULT 1,
+        user_token TEXT,
         stakes_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -523,13 +524,19 @@ export class GuardianAngelDatabase {
         .prepare('SELECT COUNT(*) AS cnt FROM user_profiles')
         .get() as { cnt: number };
 
+      try {
+        this.db.exec('ALTER TABLE user_profiles ADD COLUMN user_token TEXT;');
+      } catch {
+        // column already exists
+      }
+
       if ((profileCountRow?.cnt ?? 0) === 0) {
         const insertProfile = this.db.prepare(`
           INSERT INTO user_profiles (
             user_id, display_name, short_label, role_summary,
             daily_ceiling, blind_spot_allowance, convenience_window,
-            timezone, allow_critical_override, stakes_json, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            timezone, allow_critical_override, user_token, stakes_json, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
 
         for (const p of SEED_USER_PROFILES) {
@@ -543,11 +550,23 @@ export class GuardianAngelDatabase {
             p.convenienceWindow ?? '08:00',
             p.timezone ?? 'Asia/Karachi',
             p.allowCriticalOverride ? 1 : 0,
+            `ga-tok-${crypto.randomBytes(16).toString('hex')}`,
             JSON.stringify(p.priorities),
             p.updatedAt
           );
         }
       } else {
+        // Ensure every profile has a cryptographically random user_token (upgrade legacy predictable tokens too)
+        const existingTokens = this.db
+          .prepare('SELECT user_id, user_token FROM user_profiles')
+          .all() as Array<{ user_id: string; user_token: string | null }>;
+        const setTok = this.db.prepare('UPDATE user_profiles SET user_token = ? WHERE user_id = ?');
+        for (const row of existingTokens) {
+          const legacyToken = `ga-tok-${row.user_id}`;
+          if (!row.user_token || !row.user_token.trim() || row.user_token === legacyToken) {
+            setTok.run(`ga-tok-${crypto.randomBytes(16).toString('hex')}`, row.user_id);
+          }
+        }
         // Idempotent calibration upgrade for legacy uncalibrated User 03 (partisan politics -> fiscal, trade & macro policy)
         const existingU3 = this.db
           .prepare('SELECT display_name, role_summary FROM user_profiles WHERE user_id = ?')
@@ -1320,8 +1339,48 @@ export class GuardianAngelDatabase {
     const row = this.db
       .prepare('SELECT * FROM user_profiles WHERE user_id = ?')
       .get(userId) as Record<string, unknown> | undefined;
-
     return row ? this.mapProfileRow(row) : null;
+  }
+
+  public getUserProfileByToken(token: string): UserProfile | null {
+    const clean = token.trim();
+    if (!clean) return null;
+    const providedBuf = Buffer.from(clean, 'utf8');
+    const rows = this.db
+      .prepare('SELECT * FROM user_profiles WHERE user_token IS NOT NULL AND user_token != \'\'')
+      .all() as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const stored = String(row.user_token ?? '');
+      const storedBuf = Buffer.from(stored, 'utf8');
+      if (providedBuf.length === storedBuf.length && crypto.timingSafeEqual(providedBuf, storedBuf)) {
+        return this.mapProfileRow(row);
+      }
+    }
+    return null;
+  }
+
+  public verifyUserToken(userId: string, token: string): UserProfile | null {
+    const clean = token.trim();
+    if (!clean) return null;
+    const row = this.db
+      .prepare('SELECT * FROM user_profiles WHERE user_id = ?')
+      .get(userId) as Record<string, unknown> | undefined;
+    if (!row || !row.user_token) return null;
+    const providedBuf = Buffer.from(clean, 'utf8');
+    const storedBuf = Buffer.from(String(row.user_token), 'utf8');
+    if (providedBuf.length !== storedBuf.length) return null;
+    return crypto.timingSafeEqual(providedBuf, storedBuf) ? this.mapProfileRow(row) : null;
+  }
+
+  public updateUserToken(userId: string, token: string): UserProfile | null {
+    const existing = this.getUserProfile(userId);
+    if (!existing) return null;
+    const clean = token.trim();
+    if (!clean) return null;
+    this.db
+      .prepare('UPDATE user_profiles SET user_token = ?, updated_at = ? WHERE user_id = ?')
+      .run(clean, new Date().toISOString(), userId);
+    return this.getUserProfile(userId);
   }
 
   private mapProfileRow(row: Record<string, unknown>): UserProfile {

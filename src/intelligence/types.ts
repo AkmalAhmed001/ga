@@ -314,7 +314,7 @@ export interface NotifierDeliveryReceipt {
   accessionId: string;
   deliveryLane: DeliveryLane;
   track: DispatchTrack;
-  channel: 'webhook' | 'convenience_queue' | 'in_app_interrupt';
+  channel: 'webhook' | 'convenience_queue' | 'in_app_interrupt' | 'slack' | 'discord' | 'telegram';
   status: 'delivered' | 'queued' | 'skipped' | 'failed';
   timestamp: string;
   detail: string;
@@ -514,6 +514,45 @@ export type EscalationBasis =
   | 'at_convenience_direct_stake'
   | 'suppressed';
 
+export type CausalEvidenceStageStatus =
+  | 'verified_disclosure'
+  | 'corroborated_reporting'
+  | 'single_source_unverified'
+  | 'plausible_unproven'
+  | 'observed_in_tape'
+  | 'divergent_or_muted'
+  | 'indicator_missing'
+  | 'confirmed_impact'
+  | 'unconfirmed';
+
+export interface CausalEvidenceStage {
+  stage: 'event_fact' | 'proposed_mechanism' | 'intermediate_observable' | 'downstream_impact';
+  label: string;
+  status: CausalEvidenceStageStatus;
+  statusLabel: string;
+  detail: string;
+  missingIndicators?: string[];
+}
+
+export interface CausalEvidenceChain {
+  headlineClaim: string;
+  stages: [
+    CausalEvidenceStage,
+    CausalEvidenceStage,
+    CausalEvidenceStage,
+    CausalEvidenceStage,
+  ];
+  summaryNote: string;
+}
+
+export interface TemporalContextInfo {
+  eventDateKey: string;
+  activeDateKey: string;
+  ageDaysFromActive: number;
+  isHistoricalReference: boolean;
+  marketTapeSource: 'ingestion_snapshot' | 'live_reference_only' | 'uncaptured';
+}
+
 export interface ProfileTailoredAnalysis {
   profileId: string;
   tier: ProfileTier;
@@ -528,6 +567,7 @@ export interface ProfileTailoredAnalysis {
   directConnectionEstablished: boolean;
   catalystAudit: CatalystCoherenceAudit;
   marketDirectionCheck: MarketDirectionCheck;
+  causalEvidenceChain?: CausalEvidenceChain;
   summaryText: string;
 }
 
@@ -618,6 +658,7 @@ export interface AttentionAssessment {
   /** Internal-only suppression reason when connectionStrength === 'no_material_connection' */
   suppressedInternalReason?: string;
   classificationReason: string;
+  causalEvidenceChain?: CausalEvidenceChain;
 }
 
 export type ProfileTier = 'broad' | 'specific';
@@ -734,6 +775,8 @@ export interface PersonalizedBriefing {
   escalated?: boolean;
   convenienceWindow?: string;
   timezone?: string;
+  temporalContext?: TemporalContextInfo;
+  causalEvidenceChain?: CausalEvidenceChain;
 }
 
 export interface DistributionResult {

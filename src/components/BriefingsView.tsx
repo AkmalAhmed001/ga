@@ -287,6 +287,16 @@ export function BriefingsView({
       .filter((e): e is CentralPoolEvent => Boolean(e));
   }, [activeBriefing, poolEvents]);
 
+  const activeCausalChain = useMemo(() => {
+    if (!activeBriefing) return null;
+    return (
+      activeBriefing.causalEvidenceChain ??
+      activeBriefing.tailoredAnalysis?.causalEvidenceChain ??
+      activeBriefing.attentionAssessment?.causalEvidenceChain ??
+      null
+    );
+  }, [activeBriefing]);
+
   const editionDateKey =
     distribution.todayDispatches[0]?.event.dateKey ??
     poolEvents[0]?.dateKey ??
@@ -581,7 +591,7 @@ export function BriefingsView({
                   >
                     <div className="flex items-center justify-between gap-2 text-xs font-mono text-[#57534E] mb-2 tabular-nums">
                       <span className="truncate">
-                        {briefing.event.accessionCode} · {formatUtcTime(briefing.event.timestamp)}
+                        {briefing.event.accessionCode} · {briefing.event.dateKey ?? briefing.event.timestamp.slice(0, 10)} · {formatUtcTime(briefing.event.timestamp)}
                       </span>
                       <span className={`shrink-0 font-medium px-2 py-0.5 rounded border ${tagStyle}`}>
                         {isRipple ? `Ripple ${briefing.event.accessionCode.replace('RIPPLE-', '')}` : isOpportunity ? `Opportunity ${briefing.event.accessionCode.replace('OPP-', '')}` : isPromptInterrupt ? 'Prompt Interrupt' : 'At Convenience'}
@@ -709,179 +719,314 @@ export function BriefingsView({
             >
               {/* Dossier Provenance Header */}
               <header className="border-b border-[#E2DDD5] pb-6 mb-8">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono text-[#57534E] tabular-nums mb-3">
-                  <span className="text-[#181715] font-medium">
-                    {activeBriefing.event.accessionCode}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeBriefing.event.domain}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeBriefing.event.region}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeBriefing.event.verificationLevel}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeBriefing.event.processingTier ?? 'Archival Seed'}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{formatUtcTime(activeBriefing.event.timestamp)}</span>
-                </div>
+                {(() => {
+                  const eventDateKey =
+                    activeBriefing.temporalContext?.eventDateKey ??
+                    activeBriefing.event.dateKey ??
+                    activeBriefing.event.timestamp.slice(0, 10);
+                  const liveMarketDateKey =
+                    marketContext?.updatedAt?.slice(0, 10) ?? editionDateKey;
+                  const parsedAge =
+                    eventDateKey && liveMarketDateKey
+                      ? Math.round(
+                          (Date.parse(`${liveMarketDateKey}T00:00:00Z`) -
+                            Date.parse(`${eventDateKey}T00:00:00Z`)) /
+                            86400000
+                        )
+                      : 0;
+                  const ageDays = Number.isFinite(parsedAge) ? Math.max(0, parsedAge) : 0;
+                  const isHistoricalRecord =
+                    Boolean(activeBriefing.temporalContext?.isHistoricalReference) ||
+                    ageDays >= 2;
+                  const tapeSource = activeBriefing.temporalContext?.marketTapeSource;
 
-                <h2 className="font-editorial text-2xl sm:text-3xl font-medium tracking-tight text-[#181715] leading-tight mb-5">
-                  {activeBriefing.event.headline}
-                </h2>
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono text-[#57534E] tabular-nums mb-3">
+                        <span className="text-[#181715] font-medium">
+                          {activeBriefing.event.accessionCode}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{activeBriefing.event.domain}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{activeBriefing.event.region}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{activeBriefing.event.verificationLevel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{activeBriefing.event.processingTier ?? 'Archival Seed'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {eventDateKey} · {formatUtcTime(activeBriefing.event.timestamp)}
+                        </span>
+                      </div>
 
-                {/* Attribution & Quantitative Assessment Strip */}
-                <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-[#F0ECE4] text-xs">
-                  <div>
-                    <dt className="text-[#78716C] mb-0.5">Delivery Lane</dt>
-                    <dd
-                      className={`font-medium ${
-                        activeBriefing.deliveryLane === 'prompt_interrupt'
-                          ? 'text-[#9B1C1C]'
-                          : 'text-[#181715]'
-                      }`}
-                    >
-                      {activeBriefing.deliveryLane === 'prompt_interrupt'
-                        ? activeBriefing.escalated
-                          ? 'Prompt Interrupt · Escalated'
-                          : 'Prompt Interrupt'
-                        : `At Convenience · ${activeProfile.convenienceWindow ?? '08:00'}`}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[#78716C] mb-0.5">Global Significance</dt>
-                    <dd className="font-mono font-medium text-[#181715] tabular-nums">
-                      {activeBriefing.event.globalSignificance} / 100
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[#78716C] mb-0.5">Personal Relevance</dt>
-                    <dd className="font-mono font-medium text-[#181715] tabular-nums">
-                      {activeBriefing.personalRelevanceScore} / 100
-                      {activeBriefing.track === 'blind_spot' ? ' · Blind Spot' : ''}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[#78716C] mb-0.5">Corroboration Weight</dt>
-                    <dd className="font-mono font-medium text-[#181715] tabular-nums">
-                      {corroboration ? `${corroboration.score} / 100` : '—'} ·{' '}
-                      {corroboration
-                        ? `${corroboration.originalDisclosures} primary / ${corroboration.independentConfirmations} indep.`
-                        : `${activeBriefing.event.deduplicatedCount} filings`}
-                    </dd>
-                  </div>
-                </dl>
-
-                {/* Escalation Basis Transparency (Systemic Override or Blind Spot Mechanism) */}
-                {activeBriefing.escalationExplanation &&
-                  (activeBriefing.escalationBasis === 'systemic_severity_override' ||
-                    activeBriefing.escalationBasis === 'global_blind_spot_contagion') && (
-                    <div
-                      className={`mt-4 rounded-md border px-4 py-3 text-xs leading-relaxed ${
-                        activeBriefing.escalationBasis === 'systemic_severity_override'
-                          ? 'bg-[#FEF2F2]/70 border-[#9B1C1C]/30 text-[#7F1D1D]'
-                          : 'bg-[#FAF9F6] border-[#1B3B6F]/30 text-[#292524]'
-                      }`}
-                    >
-                      <span className="font-mono uppercase tracking-wide font-semibold mr-2">
-                        {activeBriefing.escalationBasis === 'systemic_severity_override'
-                          ? 'Systemic Severity Override:'
-                          : 'Global Blind Spot Justification:'}
-                      </span>
-                      <span>{activeBriefing.escalationExplanation}</span>
-                    </div>
-                  )}
-
-                {/* Independent Catalyst Coherence Audit */}
-                {catalystAudit && catalystAudit.isMultiCatalyst && (
-                  <div className="mt-3 rounded-md border border-[#E8E3DA] bg-[#FAF9F6] px-4 py-3 text-xs text-[#292524] space-y-1.5">
-                    <div className="font-mono uppercase tracking-wide font-semibold text-[#57534E]">
-                      Independent Catalyst Audit · {catalystAudit.catalysts.length} Distinct Developments (No Causal Link Inferred)
-                    </div>
-                    <ul className="list-disc pl-4 space-y-1">
-                      {catalystAudit.catalysts.map((cat) => (
-                        <li key={cat.id}>
-                          <span className="font-medium text-[#181715]">{cat.jurisdictionOrEntity}:</span>{' '}
-                          {cat.label}{' '}
-                          <span className="font-mono text-[11px] text-[#57534E]">
-                            [{cat.independentlyVerified ? 'Independently verified' : 'Pending primary confirmation'}]
+                      {isHistoricalRecord && (
+                        <div
+                          role="note"
+                          data-testid="historical-context-banner"
+                          className="mb-4 rounded-md border border-[#D8CEBE] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#44403C] leading-relaxed"
+                        >
+                          <span className="font-mono uppercase tracking-wide font-semibold text-[#9A5B13] mr-2">
+                            Historical Event Record ({eventDateKey}
+                            {ageDays >= 1 ? ` · ${ageDays}d prior to live market` : ''}):
                           </span>
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="text-[#57534E]">{catalystAudit.auditNote}</p>
-                  </div>
-                )}
+                          <span>
+                            Event-time market snapshot (
+                            {tapeSource === 'ingestion_snapshot'
+                              ? 'captured at ingestion'
+                              : 'uncaptured at archival seed creation'}
+                            ) and Reference Current Live Market ({liveMarketDateKey}) below are
+                            strictly separated so older catalysts are never mistaken for live movers.
+                          </span>
+                        </div>
+                      )}
 
-                {/* Live Market Direction Coverage Strip (Current Live Tape — never fabricates missing tape) */}
-                {marketDirectionCheck && (
-                  <div className="mt-3 rounded-md border border-[#E8E3DA] bg-[#FAF9F6] px-4 py-3 text-xs space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono uppercase tracking-wide font-semibold text-[#57534E]">
-                        Current Live Tape · {marketDirectionCheck.snapshot.regime_tag}
-                        {marketContext?.updatedAt
-                          ? ` (${marketContext.updatedAt.slice(0, 16).replace('T', ' ')} UTC)`
-                          : ''}
-                      </span>
-                      <span
-                        className={`font-mono text-[11px] ${
-                          marketDirectionCheck.hasLiveReadings ? 'text-[#1D5B3F]' : 'text-[#9A5B13]'
-                        }`}
-                      >
-                        {marketDirectionCheck.hasLiveReadings
-                          ? `${marketDirectionCheck.availableMetrics.length}/9 live benchmarks captured`
-                          : 'Live tape unavailable (0/9 populated)'}
-                      </span>
-                    </div>
-                    <dl className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 font-mono tabular-nums text-[11px]">
-                      {(() => {
-                        const s = marketDirectionCheck.snapshot;
-                        const fmtPct = (v: number | null | undefined) =>
-                          typeof v === 'number' && Number.isFinite(v)
-                            ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
-                            : 'n/a';
-                        const fmtNum = (v: number | null | undefined, suffix = '') =>
-                          typeof v === 'number' && Number.isFinite(v)
-                            ? `${v.toFixed(2)}${suffix}`
-                            : 'n/a';
-                        return (
-                          <>
-                            <div>
-                              <dt className="text-[#78716C]">Nasdaq 1D / 7D</dt>
-                              <dd className="text-[#181715] font-medium">
-                                {fmtPct(s.nasdaq_1d_pct)} / {fmtPct(s.nasdaq_7d_pct)}
-                              </dd>
-                            </div>
-                            <div>
-                              <dt className="text-[#78716C]">US10Y / DXY</dt>
-                              <dd className="text-[#181715] font-medium">
-                                {fmtNum(s.us10y_yield, '%')} / {fmtNum(s.dxy)}
-                              </dd>
-                            </div>
-                            <div>
-                              <dt className="text-[#78716C]">VIX</dt>
-                              <dd className="text-[#181715] font-medium">{fmtNum(s.vix)}</dd>
-                            </div>
-                            <div>
-                              <dt className="text-[#78716C]">Brent 1D / 7D</dt>
-                              <dd className="text-[#181715] font-medium">
-                                {fmtPct(s.brent_1d_pct)} / {fmtPct(s.brent_7d_pct)}
-                              </dd>
-                            </div>
-                            <div>
-                              <dt className="text-[#78716C]">WTI 1D / 7D</dt>
-                              <dd className="text-[#181715] font-medium">
-                                {fmtPct(s.wti_1d_pct)} / {fmtPct(s.wti_7d_pct)}
-                              </dd>
-                            </div>
-                          </>
-                        );
-                      })()}
-                    </dl>
-                    <p className="text-[11px] text-[#57534E] leading-relaxed">
-                      {marketDirectionCheck.disclaimer}
-                    </p>
-                  </div>
-                )}
+                      <h2 className="font-editorial text-2xl sm:text-3xl font-medium tracking-tight text-[#181715] leading-tight mb-5">
+                        {activeBriefing.event.headline}
+                      </h2>
+
+                      {/* Attribution & Quantitative Assessment Strip */}
+                      <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-[#F0ECE4] text-xs">
+                        <div>
+                          <dt className="text-[#78716C] mb-0.5">Delivery Lane</dt>
+                          <dd
+                            className={`font-medium ${
+                              activeBriefing.deliveryLane === 'prompt_interrupt'
+                                ? 'text-[#9B1C1C]'
+                                : 'text-[#181715]'
+                            }`}
+                          >
+                            {activeBriefing.deliveryLane === 'prompt_interrupt'
+                              ? activeBriefing.escalated
+                                ? 'Prompt Interrupt · Escalated'
+                                : 'Prompt Interrupt'
+                              : `At Convenience · ${activeProfile.convenienceWindow ?? '08:00'}`}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[#78716C] mb-0.5">Global Significance</dt>
+                          <dd className="font-mono font-medium text-[#181715] tabular-nums">
+                            {activeBriefing.event.globalSignificance} / 100
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[#78716C] mb-0.5">Personal Relevance</dt>
+                          <dd className="font-mono font-medium text-[#181715] tabular-nums">
+                            {activeBriefing.personalRelevanceScore} / 100
+                            {activeBriefing.track === 'blind_spot' ? ' · Blind Spot' : ''}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[#78716C] mb-0.5">Corroboration Weight</dt>
+                          <dd className="font-mono font-medium text-[#181715] tabular-nums">
+                            {corroboration ? `${corroboration.score} / 100` : '—'} ·{' '}
+                            {corroboration
+                              ? `${corroboration.originalDisclosures} primary / ${corroboration.independentConfirmations} indep.`
+                              : `${activeBriefing.event.deduplicatedCount} filings`}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      {/* Escalation Basis Transparency (Systemic Override or Blind Spot Mechanism) */}
+                      {activeBriefing.escalationExplanation &&
+                        (activeBriefing.escalationBasis === 'systemic_severity_override' ||
+                          activeBriefing.escalationBasis === 'global_blind_spot_contagion') && (
+                          <div
+                            className={`mt-4 rounded-md border px-4 py-3 text-xs leading-relaxed ${
+                              activeBriefing.escalationBasis === 'systemic_severity_override'
+                                ? 'bg-[#FEF2F2]/70 border-[#9B1C1C]/30 text-[#7F1D1D]'
+                                : 'bg-[#FAF9F6] border-[#1B3B6F]/30 text-[#292524]'
+                            }`}
+                          >
+                            <span className="font-mono uppercase tracking-wide font-semibold mr-2">
+                              {activeBriefing.escalationBasis === 'systemic_severity_override'
+                                ? 'Systemic Severity Override:'
+                                : 'Global Blind Spot Justification:'}
+                            </span>
+                            <span>{activeBriefing.escalationExplanation}</span>
+                          </div>
+                        )}
+
+                      {/* Independent Catalyst Coherence Audit */}
+                      {catalystAudit && catalystAudit.isMultiCatalyst && (
+                        <div className="mt-3 rounded-md border border-[#E8E3DA] bg-[#FAF9F6] px-4 py-3 text-xs text-[#292524] space-y-1.5">
+                          <div className="font-mono uppercase tracking-wide font-semibold text-[#57534E]">
+                            Independent Catalyst Audit · {catalystAudit.catalysts.length} Distinct Developments (No Causal Link Inferred)
+                          </div>
+                          <ul className="list-disc pl-4 space-y-1">
+                            {catalystAudit.catalysts.map((cat) => (
+                              <li key={cat.id}>
+                                <span className="font-medium text-[#181715]">
+                                  {cat.jurisdictionOrEntity}:
+                                </span>{' '}
+                                {cat.label}{' '}
+                                <span className="font-mono text-[11px] text-[#57534E]">
+                                  [
+                                  {cat.independentlyVerified
+                                    ? 'Independently verified'
+                                    : 'Pending primary confirmation'}
+                                  ]
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="text-[#57534E]">{catalystAudit.auditNote}</p>
+                        </div>
+                      )}
+
+                      {/* Stage-by-Stage Causal Evidence Chain (Fact ≠ Mechanism ≠ Observables ≠ Impact) */}
+                      {activeCausalChain && (
+                        <section
+                          aria-labelledby="causal-evidence-chain-heading"
+                          data-testid="causal-evidence-chain"
+                          className="mt-4 rounded-md border border-[#E2DDD5] bg-[#FBF9F5] p-4 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E3DA] pb-2">
+                            <h3
+                              id="causal-evidence-chain-heading"
+                              className="text-xs font-mono uppercase tracking-wider font-semibold text-[#181715]"
+                            >
+                              Causal Evidence Chain · Stage-by-Stage Verification
+                            </h3>
+                            <span className="text-[11px] font-mono text-[#57534E]">
+                              Recognizing Event ≠ Proving Consequences
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                            {activeCausalChain.stages.map((st, idx) => {
+                              const isVerifiedStage =
+                                st.status === 'verified_disclosure' ||
+                                st.status === 'corroborated_reporting' ||
+                                st.status === 'observed_in_tape' ||
+                                st.status === 'confirmed_impact';
+                              const badgeClass = isVerifiedStage
+                                ? 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]'
+                                : st.status === 'plausible_unproven' ||
+                                    st.status === 'divergent_or_muted'
+                                  ? 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                                  : 'bg-[#F5F5F4] text-[#44403C] border-[#D6D3D1]';
+                              return (
+                                <div
+                                  key={st.stage}
+                                  className="rounded border border-[#E8E3DA] bg-white p-3 space-y-1.5 text-xs"
+                                >
+                                  <div className="flex items-start justify-between gap-2 flex-wrap">
+                                    <span className="font-mono font-semibold text-[#181715]">
+                                      {st.label}
+                                    </span>
+                                    <span
+                                      className={`font-mono text-[10.5px] px-1.5 py-0.5 rounded border ${badgeClass}`}
+                                    >
+                                      {st.statusLabel}
+                                    </span>
+                                  </div>
+                                  <p className="text-[#44403C] leading-snug">{st.detail}</p>
+                                  {st.missingIndicators && st.missingIndicators.length > 0 && (
+                                    <div className="pt-1 border-t border-[#F0ECE4]">
+                                      <p className="font-mono text-[10px] uppercase tracking-wide text-[#925B14] mb-1">
+                                        Missing Indicators Needed:
+                                      </p>
+                                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#57534E]">
+                                        {st.missingIndicators.map((ind) => (
+                                          <li key={ind}>{ind}</li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[11px] font-mono text-[#57534E]">
+                            {activeCausalChain.summaryNote}
+                          </p>
+                        </section>
+                      )}
+
+                      {/* Live Market Direction Coverage Strip (Strictly distinguishes Event Date vs Reference Current Live Market) */}
+                      {marketDirectionCheck && (
+                        <div className="mt-3 rounded-md border border-[#E8E3DA] bg-[#FAF9F6] px-4 py-3 text-xs space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono uppercase tracking-wide font-semibold text-[#57534E]">
+                              {isHistoricalRecord
+                                ? `Reference Current Live Market (${liveMarketDateKey}) · Not Contemporaneous With ${eventDateKey}`
+                                : `Current Live Tape · ${marketDirectionCheck.snapshot.regime_tag}${
+                                    marketContext?.updatedAt
+                                      ? ` (${marketContext.updatedAt.slice(0, 16).replace('T', ' ')} UTC)`
+                                      : ''
+                                  }`}
+                            </span>
+                            <span
+                              className={`font-mono text-[11px] ${
+                                marketDirectionCheck.hasLiveReadings
+                                  ? 'text-[#1D5B3F]'
+                                  : 'text-[#9A5B13]'
+                              }`}
+                            >
+                              {marketDirectionCheck.hasLiveReadings
+                                ? `${marketDirectionCheck.availableMetrics.length}/9 live benchmarks captured`
+                                : 'Live tape unavailable (0/9 populated)'}
+                            </span>
+                          </div>
+                          <dl className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 font-mono tabular-nums text-[11px]">
+                            {(() => {
+                              const s = marketDirectionCheck.snapshot;
+                              const fmtPct = (v: number | null | undefined) =>
+                                typeof v === 'number' && Number.isFinite(v)
+                                  ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
+                                  : 'n/a';
+                              const fmtNum = (v: number | null | undefined, suffix = '') =>
+                                typeof v === 'number' && Number.isFinite(v)
+                                  ? `${v.toFixed(2)}${suffix}`
+                                  : 'n/a';
+                              return (
+                                <>
+                                  <div>
+                                    <dt className="text-[#78716C]">Nasdaq 1D / 7D</dt>
+                                    <dd className="text-[#181715] font-medium">
+                                      {fmtPct(s.nasdaq_1d_pct)} / {fmtPct(s.nasdaq_7d_pct)}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt className="text-[#78716C]">US10Y / DXY</dt>
+                                    <dd className="text-[#181715] font-medium">
+                                      {fmtNum(s.us10y_yield, '%')} / {fmtNum(s.dxy)}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt className="text-[#78716C]">VIX</dt>
+                                    <dd className="text-[#181715] font-medium">{fmtNum(s.vix)}</dd>
+                                  </div>
+                                  <div>
+                                    <dt className="text-[#78716C]">Brent 1D / 7D</dt>
+                                    <dd className="text-[#181715] font-medium">
+                                      {fmtPct(s.brent_1d_pct)} / {fmtPct(s.brent_7d_pct)}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt className="text-[#78716C]">WTI 1D / 7D</dt>
+                                    <dd className="text-[#181715] font-medium">
+                                      {fmtPct(s.wti_1d_pct)} / {fmtPct(s.wti_7d_pct)}
+                                    </dd>
+                                  </div>
+                                </>
+                              );
+                            })()}
+                          </dl>
+                          <p className="text-[11px] text-[#57534E] leading-relaxed">
+                            {isHistoricalRecord
+                              ? `Event-time tape (${eventDateKey}): ${
+                                  tapeSource === 'ingestion_snapshot'
+                                    ? 'stored at original ingestion.'
+                                    : 'uncaptured when archived.'
+                                } Readings above reflect live ${liveMarketDateKey} market context (${marketDirectionCheck.snapshot.regime_tag}) and are not used to retro-score this historical event.`
+                              : marketDirectionCheck.disclaimer}
+                          </p>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 {/* Attention-Worthy Development Concise 4-Field Assessment Panel */}
                 {activeBriefing.attentionAssessment?.attentionWorthy && (
@@ -1116,7 +1261,7 @@ export function BriefingsView({
                           </dl>
                         ) : (
                           <div className="bg-[#FAF9F6] border border-[#E8E3DA] rounded-md px-4 py-3 text-xs text-[#57534E]">
-                            Market tape was uncaptured at ingestion ({ingestionStamp}); historical prices are never retroactively fabricated. See <strong>Current Live Tape</strong> in the header above for live market readings.
+                            Market tape was uncaptured at ingestion ({ingestionStamp}); historical prices are never retroactively fabricated. See <strong>Reference Live Market / Current Live Tape</strong> in the header above for live market readings.
                           </div>
                         )}
                       </section>

@@ -49,6 +49,7 @@ const PATTERN_LABEL: Record<
 export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePicturePanelProps) {
   const [expanded, setExpanded] = useState(true);
   const [showStorylines, setShowStorylines] = useState(false);
+  const [showEvidenceChains, setShowEvidenceChains] = useState(false);
 
   if (wholePicture.events.length === 0) return null;
 
@@ -226,12 +227,16 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
                         : ev.deliveryLane === 'at_convenience'
                           ? 'Digest'
                           : 'Context';
+                    const evDate = ev.timestamp.slice(0, 10);
+                    const obsStage = ev.causalEvidenceChain?.stages[2];
+                    const impStage = ev.causalEvidenceChain?.stages[3];
+                    const missingCount = obsStage?.missingIndicators?.length ?? 0;
                     return (
-                      <th key={ev.eventId} className="py-2.5 px-2.5 font-medium min-w-[130px]">
+                      <th key={ev.eventId} className="py-2.5 px-2.5 font-medium min-w-[140px]">
                         <button
                           type="button"
                           onClick={() => onSelectEvent?.(ev.eventId)}
-                          title={`${ev.headline} — ${ev.marketConfirmation.note}${ev.fourAxisAssessment ? ` | Attribution: ${ev.fourAxisAssessment.attribution.note}` : ''}`}
+                          title={`${ev.headline} — ${ev.marketConfirmation.note}${ev.fourAxisAssessment ? ` | Attribution: ${ev.fourAxisAssessment.attribution.note}` : ''}${missingCount > 0 ? ` | Missing: ${obsStage?.missingIndicators?.join(', ')}` : ''}`}
                           className="text-left hover:text-[#1B3B6F] cursor-pointer"
                         >
                           <div className="font-semibold text-[#181715]">
@@ -242,7 +247,8 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
                           </div>
                           <div className="flex flex-wrap gap-1 mt-1">
                             <span className="inline-block px-1.5 py-0.2 rounded text-[9px] font-mono bg-[#F5F5F4] text-[#57534E]">
-                              {laneLabel}{ev.isPriorDayArchive ? ' (prior day)' : ''}
+                              {laneLabel} · {evDate}
+                              {ev.isPriorDayArchive ? ' (prior day)' : ''}
                             </span>
                             <span
                               className="inline-block px-1.5 py-0.2 rounded text-[9.5px] font-mono"
@@ -250,6 +256,29 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
                             >
                               {cStyle.label}{zTag}
                             </span>
+                            {impStage && (
+                              <span
+                                className="inline-block px-1.5 py-0.2 rounded text-[9px] font-mono"
+                                style={
+                                  impStage.status === 'confirmed_impact'
+                                    ? { backgroundColor: '#DCFCE7', color: '#166534' }
+                                    : { backgroundColor: '#FFFBEB', color: '#92400E' }
+                                }
+                                title={impStage.detail}
+                              >
+                                {impStage.status === 'confirmed_impact'
+                                  ? 'Impact: Confirmed'
+                                  : 'Impact: Unconfirmed'}
+                              </span>
+                            )}
+                            {missingCount > 0 && (
+                              <span
+                                className="inline-block px-1.5 py-0.2 rounded text-[9px] font-mono bg-[#F5F5F4] text-[#78716C]"
+                                title={obsStage?.missingIndicators?.join(' · ')}
+                              >
+                                {missingCount} missing ind.
+                              </span>
+                            )}
                             {attrLevel && attrLevel !== 'unattributable' && (
                               <span
                                 className="inline-block px-1.5 py-0.2 rounded text-[9px] font-mono bg-[#EFECE5] text-[#57534E]"
@@ -329,6 +358,58 @@ export function WholePicturePanel({ wholePicture, onSelectEvent }: WholePictureP
               </tbody>
             </table>
           </div>
+
+          {/* Epistemic Stage-by-Stage Evidence & Missing Indicators Matrix */}
+          {wholePicture.events.some((e) => e.causalEvidenceChain) && (
+            <div className="border-t border-[#EFECE5] pt-3">
+              <button
+                type="button"
+                onClick={() => setShowEvidenceChains((p) => !p)}
+                className="text-xs font-mono text-[#1B3B6F] hover:underline cursor-pointer"
+              >
+                {showEvidenceChains ? 'Hide' : 'Show'} Stage-by-Stage Causal Evidence &amp; Missing Indicators (
+                {wholePicture.events.filter((e) => e.causalEvidenceChain).length})
+              </button>
+              {showEvidenceChains && (
+                <div className="mt-2.5 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {wholePicture.events.map((ev) => {
+                    const chain = ev.causalEvidenceChain;
+                    if (!chain) return null;
+                    const missing = chain.stages[2].missingIndicators ?? [];
+                    return (
+                      <div
+                        key={`chain-${ev.eventId}`}
+                        className="p-3 rounded bg-[#FAF9F6] border border-[#E2DDD5] text-[11px] space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                          <span className="font-semibold text-[#181715]">
+                            {ev.accessionCode} · {ev.timestamp.slice(0, 10)}
+                          </span>
+                          <span className="text-[#92400E]">
+                            {chain.stages[3].statusLabel}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
+                          {chain.stages.map((st) => (
+                            <div key={st.stage} className="bg-white border border-[#EFECE5] rounded px-2 py-1">
+                              <div className="font-mono font-semibold text-[#44403C]">{st.label}</div>
+                              <div className="text-[#57534E]">{st.statusLabel}</div>
+                            </div>
+                          ))}
+                        </div>
+                        {missing.length > 0 && (
+                          <div className="text-[10.5px] text-[#57534E]">
+                            <span className="font-mono text-[#925B14]">Missing indicators: </span>
+                            {missing.join('; ')}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Collapsible 14-Day Multi-Day Storylines ("What Changed" + Thesis Evolution) */}
           {wholePicture.activeStorylines.length > 0 && (

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   assessAttentionWorthyDevelopment,
+  buildCausalEvidenceChain,
   calculateCorroborationScore,
   deriveVerificationLevel,
   evaluateDistributionPolicy,
@@ -16,7 +17,7 @@ import { analyzeRipples } from './rippleAnalysis.ts';
 import { buildPortfolioWholePicture } from './compoundAnalysis.ts';
 import { PERSONA_SECTORS } from '../config/personas.ts';
 import { getProfileSectors } from './sectorMapping.ts';
-import { SEED_USER_PROFILES } from './seedData.ts';
+import { SEED_CENTRAL_POOL, SEED_USER_PROFILES } from './seedData.ts';
 import { GuardianAngelDatabase } from '../server/db.ts';
 import {
   extractMarketQuoteMetaMap,
@@ -32,6 +33,7 @@ import {
   type ReportSections,
   type SourceEvidence,
   type UserDispatchRecord,
+  type UserProfile,
 } from './types.ts';
 
 const USER_MARKETS = SEED_USER_PROFILES.find((p) => p.id === 'user_markets')!;
@@ -1159,3 +1161,268 @@ test('Invariants 9 & 11: All 14 seeded personas remain isolated and enforce 2-5 
   }
   assert.equal(seenHashes.size, 14, 'All 14 personas must produce distinct isolated queueHashes');
 });
+
+// ---------------------------------------------------------------------------
+// 14. Core Epistemic Requirement & Audit Target 2 (Causal Evidence Chain)
+// ---------------------------------------------------------------------------
+test('Epistemic & Audit Target 2: BoJ/ECB (GA-2026-1204-01) separates fact, plausible unproven mechanism, missing indicators, and unconfirmed impact', () => {
+  const bojEvent = SEED_CENTRAL_POOL.find((e) => e.accessionCode === 'GA-2026-1204-01')!;
+  assert.ok(bojEvent, 'Expected canonical GA-2026-1204-01 seed event');
+
+  const chain = buildCausalEvidenceChain({
+    event: bojEvent,
+    marketConfirmationStatus: 'NO_LIVE_BENCHMARK',
+  });
+
+  assert.equal(chain.stages.length, 4);
+  assert.equal(chain.stages[0].stage, 'event_fact');
+  assert.equal(chain.stages[0].status, 'verified_disclosure');
+  assert.equal(chain.stages[1].stage, 'proposed_mechanism');
+  assert.equal(chain.stages[1].status, 'plausible_unproven');
+  assert.match(chain.stages[1].statusLabel, /Plausible.*Unproven/i);
+
+  assert.equal(chain.stages[2].stage, 'intermediate_observable');
+  assert.equal(chain.stages[2].status, 'indicator_missing');
+  const missingText = (chain.stages[2].missingIndicators ?? []).join(' | ');
+  assert.match(missingText, /FX-hedged yield differential/i);
+  assert.match(missingText, /TIC \/ custody repatriation flows/i);
+  assert.match(missingText, /cross-currency basis/i);
+
+  assert.equal(chain.stages[3].stage, 'downstream_impact');
+  assert.equal(chain.stages[3].status, 'unconfirmed');
+  assert.equal(chain.stages[3].statusLabel, 'Unconfirmed');
+
+  // Evaluating distribution against Nasdaq/Crude attaches chain & keeps blind-spot language tentative
+  const userNasdaq = SEED_USER_PROFILES.find((p) => p.id === 'user_nasdaq_crude')!;
+  const dist = evaluateDistributionPolicy([bojEvent], userNasdaq, '2026-12-04');
+  const briefing = dist.todayDispatches[0];
+  assert.ok(briefing?.causalEvidenceChain, 'PersonalizedBriefing must include causalEvidenceChain');
+  assert.equal(briefing.causalEvidenceChain?.stages[3].status, 'unconfirmed');
+  if (briefing.blindSpotMechanism) {
+    assert.match(briefing.blindSpotMechanism, /unconfirmed|plausible|without/i);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 15. Audit Target 1: False-negative bridge for Fed/AI financial-stability risks
+// ---------------------------------------------------------------------------
+test('Audit Target 1: Fed official warns about AI financial-stability risks bridges to Markets & Nasdaq/Tech without admitting non-financial noise', () => {
+  const fedAiHeadline = 'Fed official warns about AI financial-stability risks';
+  const fedAiEvent = makeEvent({
+    id: 'evt-fed-ai-stability',
+    accessionCode: 'GA-20261216-FEDAI1',
+    headline: fedAiHeadline,
+    domain: IntelligenceDomain.GLOBAL_ECONOMICS,
+    canonicalDomain: 'macro_rates',
+    dateKey: '2026-12-16',
+    timestamp: '2026-12-16T14:00:00Z',
+    globalSignificance: 74,
+    corroborationScore: 48,
+    verificationLevel: VerificationLevel.CORROBORATED,
+    keywords: [],
+    sources: [
+      makeSource({
+        title: 'Fed official warns about AI financial-stability risks',
+        publisher: 'Reuters',
+        tier: 'Institutional Wire',
+        publishedAt: '2026-12-16T13:50:00Z',
+      }),
+      makeSource({
+        title: 'Remarks on Artificial Intelligence and Financial Stability',
+        publisher: 'Federal Reserve',
+        tier: 'Primary Official',
+        provenanceRole: 'original_primary_disclosure',
+        publishedAt: '2026-12-16T13:30:00Z',
+      }),
+    ],
+    sections: makeSections(
+      'Fed official warns about AI financial-stability risks.',
+      fedAiHeadline
+    ),
+  });
+
+  assert.equal(
+    hasFinanceMacroRelevance(`${fedAiEvent.headline} ${fedAiEvent.sections.event}`),
+    true,
+    'Hyphenated financial-stability & Fed must satisfy finance/macro gate'
+  );
+
+  const userMarkets = SEED_USER_PROFILES.find((p) => p.id === 'user_markets')!;
+  const userNasdaq = SEED_USER_PROFILES.find((p) => p.id === 'user_nasdaq_crude')!;
+
+  const relMarkets = scorePersonalRelevance(fedAiEvent, userMarkets.priorities);
+  const relNasdaq = scorePersonalRelevance(fedAiEvent, userNasdaq.priorities);
+  assert.ok(relMarkets.score > 0, `Expected non-zero relevance for user_markets, got ${relMarkets.score}`);
+  assert.ok(relNasdaq.score > 0, `Expected non-zero relevance for user_nasdaq_crude, got ${relNasdaq.score}`);
+
+  const attNasdaq = assessAttentionWorthyDevelopment({
+    event: fedAiEvent,
+    profile: userNasdaq,
+    relevance: relNasdaq,
+  });
+  assert.equal(attNasdaq.qualifyingMatch, true);
+  assert.equal(attNasdaq.attentionWorthy, true);
+  assert.ok(
+    attNasdaq.connectionStrength === 'credible_indirect' || attNasdaq.connectionStrength === 'direct',
+    `Expected credible_indirect or direct connectionStrength, got ${attNasdaq.connectionStrength}`
+  );
+
+  // Guardrail check: Non-financial cultural/celebrity noise remains zero-relevance
+  const culturalNoise = makeEvent({
+    id: 'evt-cultural-noise',
+    accessionCode: 'GA-20261216-CUL001',
+    headline: 'Global AI art film festival opens in Nevis with celebrity keynote',
+    domain: IntelligenceDomain.GEOPOLITICS,
+    canonicalDomain: 'geopolitics',
+    keywords: ['ai', 'festival'],
+    sections: makeSections('Independent filmmakers gathered in Nevis for an AI cinema showcase.', 'Film festival in Nevis'),
+  });
+  assert.equal(scorePersonalRelevance(culturalNoise, userNasdaq.priorities).score, 0);
+});
+
+// ---------------------------------------------------------------------------
+// 16. Audit Target 3: Cross-profile systemic severity override gating
+// ---------------------------------------------------------------------------
+test('Audit Target 3: Systemic severity override requires corroboration and verified profile bridge without interrupting unrelated profiles', () => {
+  // Single-source uncorroborated criticalOverride event must NEVER blast Prompt Interrupt
+  const uncorroboratedCritical = makeEvent({
+    id: 'evt-uncorr-crit',
+    accessionCode: 'GA-20261216-UNCORR',
+    headline: 'Unverified report claims Hormuz tanker traffic suspended indefinitely',
+    domain: IntelligenceDomain.GEOPOLITICS,
+    canonicalDomain: 'geopolitics',
+    dateKey: '2026-12-16',
+    timestamp: '2026-12-16T10:00:00Z',
+    globalSignificance: 94,
+    corroborationScore: 8,
+    crossDomainContagion: true,
+    criticalOverride: true,
+    verificationLevel: VerificationLevel.DEVELOPING,
+    keywords: ['hormuz', 'tanker', 'crude'],
+    sources: [
+      makeSource({ title: 'Single wire claim on Hormuz', publisher: 'Regional Wire', tier: 'Institutional Wire' }),
+    ],
+    sections: makeSections('Single unconfirmed wire claim about Hormuz shipping.', 'Unverified Hormuz claim'),
+  });
+
+  const userNasdaq = SEED_USER_PROFILES.find((p) => p.id === 'user_nasdaq_crude')!;
+  const distUncorr = evaluateDistributionPolicy([uncorroboratedCritical], userNasdaq, '2026-12-16');
+  assert.notEqual(
+    distUncorr.evaluations[uncorroboratedCritical.id].deliveryLane,
+    'prompt_interrupt',
+    'Uncorroborated critical event must not trigger Prompt Interrupt'
+  );
+
+  // Corroborated maritime crude shock must NOT Prompt Interrupt an isolated non-energy/non-macro profile
+  const isolatedSoftwareProfile = {
+    ...USER_MARKETS,
+    id: 'user_isolated_biotech_only',
+    dailyReportCap: 3 as const,
+    blindSpotAllowance: 1 as const,
+    allowCriticalOverride: true,
+    priorities: [
+      {
+        slot: 1 as const,
+        domain: IntelligenceDomain.FINANCIAL_MARKETS,
+        focusTitle: 'FDA Oncology & Clinical Trial Approvals',
+        keywords: ['fda', 'oncology', 'clinical trial', 'biotech', 'drug approval'],
+        exposureContext: 'Biotech R&D regulatory milestones',
+      },
+      {
+        slot: 2 as const,
+        domain: IntelligenceDomain.FINANCIAL_MARKETS,
+        focusTitle: 'Hospital Electronic Health Records SaaS',
+        keywords: ['ehr', 'hospital software', 'hipaa', 'medical billing'],
+        exposureContext: 'Domestic US healthcare IT software licensing',
+      },
+      {
+        slot: 3 as const,
+        domain: IntelligenceDomain.GLOBAL_ECONOMICS,
+        focusTitle: 'Medicare Reimbursement Schedules',
+        keywords: ['cms', 'medicare', 'reimbursement', 'hospital outpatient'],
+        exposureContext: 'US Medicare billing code updates',
+      },
+    ] as UserProfile['priorities'],
+  };
+
+  const corroboratedCrudeShock = makeEvent({
+    id: 'evt-corr-crude',
+    accessionCode: 'GA-20261216-CRUDE1',
+    headline: 'Strait of Hormuz maritime blockade halts VLCC crude tanker loadings',
+    domain: IntelligenceDomain.GEOPOLITICS,
+    canonicalDomain: 'geopolitics',
+    dateKey: '2026-12-16',
+    timestamp: '2026-12-16T11:00:00Z',
+    globalSignificance: 93,
+    corroborationScore: 55,
+    crossDomainContagion: false,
+    criticalOverride: true,
+    verificationLevel: VerificationLevel.CORROBORATED,
+    keywords: ['hormuz', 'tanker', 'crude', 'brent'],
+    sources: [
+      makeSource({ title: 'Hormuz tanker loadings halted', publisher: 'Reuters' }),
+      makeSource({ title: 'UKMTO confirms Hormuz closure', publisher: 'UKMTO', tier: 'Primary Official', provenanceRole: 'original_primary_disclosure' }),
+    ],
+    sections: makeSections('Corroborated Hormuz crude transit halt affecting global tanker loadings.', 'Hormuz crude halt'),
+  });
+
+  const distIsolated = evaluateDistributionPolicy([corroboratedCrudeShock], isolatedSoftwareProfile, '2026-12-16');
+  assert.notEqual(
+    distIsolated.evaluations[corroboratedCrudeShock.id].deliveryLane,
+    'prompt_interrupt',
+    'Crude maritime shock without cross-domain contagion or healthcare bridge must not blast isolated healthcare profile with Prompt Interrupt'
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 17. Audit Target 4: Historical Dec 4 event vs Live Dec 16 context separation
+// ---------------------------------------------------------------------------
+test('Audit Target 4: Historical Dec 4 archive carries explicit temporalContext and never backfills into Dec 16 Whole-Picture matrix', () => {
+  const bojDec04 = SEED_CENTRAL_POOL.find((e) => e.accessionCode === 'GA-2026-1204-01')!;
+  const dec16Live = makeEvent({
+    id: 'evt-dec16-live',
+    accessionCode: 'GA-20261216-LIVE01',
+    headline: 'Federal Reserve holds benchmark rate steady and updates QT pace',
+    domain: IntelligenceDomain.GLOBAL_ECONOMICS,
+    canonicalDomain: 'macro_rates',
+    dateKey: '2026-12-16',
+    timestamp: '2026-12-16T19:00:00Z',
+    globalSignificance: 84,
+    corroborationScore: 60,
+    verificationLevel: VerificationLevel.PRIMARY_OFFICIAL,
+    keywords: ['fed', 'fomc', 'rates', 'qt'],
+    sources: [
+      makeSource({ title: 'FOMC Statement', publisher: 'Federal Reserve', tier: 'Primary Official', provenanceRole: 'original_primary_disclosure', publishedAt: '2026-12-16T19:00:00Z' }),
+      makeSource({ title: 'Fed holds steady on rates', publisher: 'Reuters', publishedAt: '2026-12-16T19:02:00Z' }),
+    ],
+    sections: makeSections('Federal Reserve maintained policy rates and updated Treasury runoff pace.', 'Fed holds rates steady'),
+  });
+
+  const userMarkets = SEED_USER_PROFILES.find((p) => p.id === 'user_markets')!;
+  const dist = evaluateDistributionPolicy([bojDec04, dec16Live], userMarkets, '2026-12-16');
+
+  const archivedDec04 = dist.archiveDispatches.find((b) => b.event.accessionCode === 'GA-2026-1204-01');
+  assert.ok(archivedDec04, 'GA-2026-1204-01 should sit in archiveDispatches when activeDateKey is 2026-12-16');
+  assert.equal(archivedDec04.temporalContext?.eventDateKey, '2026-12-04');
+  assert.equal(archivedDec04.temporalContext?.activeDateKey, '2026-12-16');
+  assert.equal(archivedDec04.temporalContext?.ageDaysFromActive, 12);
+  assert.equal(archivedDec04.temporalContext?.isHistoricalReference, true);
+
+  const wpDec16 = buildPortfolioWholePicture({
+    profile: userMarkets,
+    distribution: dist,
+    poolEvents: [bojDec04, dec16Live],
+    marketContext: makeLiveMarketContext(),
+    nowMs: Date.parse('2026-12-16T19:30:00Z'),
+  });
+  assert.equal(
+    wpDec16.events.some((col) => col.accessionCode === 'GA-2026-1204-01'),
+    false,
+    '12-day-old Dec 4 archived event must NOT backfill into Dec 16 Whole-Picture matrix columns'
+  );
+  assert.ok(
+    wpDec16.events.some((col) => col.accessionCode === 'GA-20261216-LIVE01'),
+    'Live Dec 16 event should populate Whole-Picture matrix'
+  );
+});
+

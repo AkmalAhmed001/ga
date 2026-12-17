@@ -154,9 +154,101 @@ export function signWebhookPayload(body: string, secret: string): string {
   return `sha256=${crypto.createHmac('sha256', secret).update(body, 'utf8').digest('hex')}`;
 }
 
+/** Formats a prompt interrupt alert as a structured Slack Block Kit message. */
+export function formatSlackAlert(item: {
+  briefing: PersonalizedBriefing;
+  record: UserDispatchRecord;
+  isEscalation: boolean;
+  profile: UserProfile;
+}): Record<string, unknown> {
+  const { briefing, record, isEscalation, profile } = item;
+  const sev = briefing.event.globalSignificance;
+  const emoji = sev >= 90 ? '🚨' : '⚠️';
+  const tag = isEscalation ? 'MATERIAL ESCALATION (+≥15pt)' : 'PROMPT INTERRUPT';
+  return {
+    text: `${emoji} *[${tag}] ${briefing.event.headline}* (Severity: ${sev}/100)`,
+    blocks: [
+      {
+        type: 'header',
+        text: {
+          type: 'plain_text',
+          text: `${emoji} ${tag}: ${briefing.event.headline.slice(0, 140)}`,
+        },
+      },
+      {
+        type: 'section',
+        fields: [
+          { type: 'mrkdwn', text: `*Severity:* ${sev}/100` },
+          { type: 'mrkdwn', text: `*Track:* ${record.track}` },
+          { type: 'mrkdwn', text: `*Profile:* ${profile.displayName ?? profile.id}` },
+          { type: 'mrkdwn', text: `*Tier:* ${briefing.event.processingTier ?? 'Direct Wire'}` },
+        ],
+      },
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*Facts:* ${briefing.event.sections.event.slice(0, 500)}\n\n_Guardian Angel Intelligence · Objective only · No recommendations_`,
+        },
+      },
+    ],
+  };
+}
+
+/** Formats a prompt interrupt alert as a Discord Rich Embed. */
+export function formatDiscordAlert(item: {
+  briefing: PersonalizedBriefing;
+  record: UserDispatchRecord;
+  isEscalation: boolean;
+  profile: UserProfile;
+}): Record<string, unknown> {
+  const { briefing, record, isEscalation, profile } = item;
+  const sev = briefing.event.globalSignificance;
+  const tag = isEscalation ? 'MATERIAL ESCALATION (+≥15pt)' : 'PROMPT INTERRUPT';
+  return {
+    embeds: [
+      {
+        title: `[${tag}] ${briefing.event.headline.slice(0, 240)}`,
+        description: briefing.event.sections.event.slice(0, 1000),
+        color: sev >= 90 ? 0xdc2626 : 0xd97706,
+        fields: [
+          { name: 'Severity', value: `${sev}/100`, inline: true },
+          { name: 'Track', value: record.track, inline: true },
+          { name: 'Profile', value: profile.displayName ?? profile.id, inline: true },
+          { name: 'Authority Tier', value: briefing.event.sources[0]?.tier ?? 'Institutional Wire', inline: true },
+        ],
+        footer: {
+          text: 'Guardian Angel Intelligence · Zero recommendations',
+        },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+/** Formats a prompt interrupt alert as a Telegram Markdown message. */
+export function formatTelegramAlert(item: {
+  briefing: PersonalizedBriefing;
+  record: UserDispatchRecord;
+  isEscalation: boolean;
+  profile: UserProfile;
+}): string {
+  const { briefing, record, isEscalation, profile } = item;
+  const sev = briefing.event.globalSignificance;
+  const tag = isEscalation ? 'MATERIAL ESCALATION' : 'PROMPT INTERRUPT';
+  return (
+    `🚨 *[${tag}]* (Severity: ${sev}/100)\n\n` +
+    `*Headline:* ${briefing.event.headline}\n` +
+    `*Profile:* ${profile.displayName ?? profile.id} (${record.track})\n\n` +
+    `*Factual Event:* ${briefing.event.sections.event.slice(0, 700)}\n\n` +
+    `_Guardian Angel · Objective Intelligence · No recommendations_`
+  );
+}
+
 /**
  * Layer 4 · Delivery & Notification Router:
- * - Routes `prompt_interrupt` dispatches immediately (optional HTTPS webhook + durable SQLite receipt).
+ * - Routes `prompt_interrupt` dispatches immediately across configured channels:
+ *   (Generic HTTPS webhook, Slack incoming webhook, Discord webhook, Telegram bot).
  * - Holds `at_convenience` dispatches silently until the user's scheduled `convenience_window`.
  * - Never interrupts users for routine < 90 severity updates or suppressed duplicate clusters.
  * - Retries transient webhook failures (5xx/429/network) with exponential backoff and signs
@@ -193,10 +285,26 @@ export class DeliveryNotifier {
     }>
   ): Promise<NotifierDeliveryReceipt[]> {
     const batchReceipts: NotifierDeliveryReceipt[] = [];
+
+    // Resolve configured channels with strict SSRF & DNS rebinding protection
     const rawWebhookUrl = process.env.PROMPT_INTERRUPT_WEBHOOK_URL;
     const webhookUrl = rawWebhookUrl
       ? await resolveAndVerifyPublicWebhookUrl(rawWebhookUrl, this.dnsLookup)
       : null;
+
+    const rawSlackUrl = process.env.SLACK_WEBHOOK_URL;
+    const slackUrl = rawSlackUrl
+      ? await resolveAndVerifyPublicWebhookUrl(rawSlackUrl, this.dnsLookup)
+      : null;
+
+    const rawDiscordUrl = process.env.DISCORD_WEBHOOK_URL;
+    const discordUrl = rawDiscordUrl
+      ? await resolveAndVerifyPublicWebhookUrl(rawDiscordUrl, this.dnsLookup)
+      : null;
+
+    const tgToken = (process.env.TELEGRAM_BOT_TOKEN ?? '').trim();
+    const tgChatId = (process.env.TELEGRAM_CHAT_ID ?? '').trim();
+    const hasTelegram = Boolean(tgToken && tgChatId);
 
     for (const item of emitted) {
       const nowIso = new Date().toISOString();
@@ -204,6 +312,9 @@ export class DeliveryNotifier {
       const { briefing, record, isEscalation } = item;
 
       if (record.deliveryLane === 'prompt_interrupt') {
+        let externalChannelDispatched = false;
+
+        // 1. Generic HTTPS Webhook
         if (webhookUrl) {
           const result = await this.postWebhookWithRetry(webhookUrl, receiptId, {
             event: isEscalation
@@ -233,7 +344,76 @@ export class DeliveryNotifier {
               ? `Prompt Interrupt ${isEscalation ? 'escalation ' : ''}dispatched via configured HTTPS webhook (attempt ${result.attempts}${result.signed ? ', HMAC-signed' : ''}).`
               : `Configured HTTPS webhook failed after ${result.attempts} attempt(s); alert preserved in SQLite Prompt Interrupt queue.`,
           });
-        } else {
+          externalChannelDispatched = true;
+        }
+
+        // 2. Slack Webhook
+        if (slackUrl) {
+          const slackPayload = formatSlackAlert({ briefing, record, isEscalation, profile });
+          const slackRes = await this.postWebhookWithRetry(slackUrl, receiptId, slackPayload);
+          batchReceipts.push({
+            receiptId: `slack-${receiptId}`,
+            userId: profile.id,
+            accessionId: record.accessionId,
+            deliveryLane: 'prompt_interrupt',
+            track: record.track,
+            channel: 'slack',
+            status: slackRes.delivered ? 'delivered' : 'failed',
+            timestamp: nowIso,
+            detail: slackRes.delivered
+              ? `Prompt Interrupt delivered to Slack channel.`
+              : `Slack delivery failed after ${slackRes.attempts} attempts.`,
+          });
+          externalChannelDispatched = true;
+        }
+
+        // 3. Discord Webhook
+        if (discordUrl) {
+          const discordPayload = formatDiscordAlert({ briefing, record, isEscalation, profile });
+          const discordRes = await this.postWebhookWithRetry(discordUrl, receiptId, discordPayload);
+          batchReceipts.push({
+            receiptId: `discord-${receiptId}`,
+            userId: profile.id,
+            accessionId: record.accessionId,
+            deliveryLane: 'prompt_interrupt',
+            track: record.track,
+            channel: 'discord',
+            status: discordRes.delivered ? 'delivered' : 'failed',
+            timestamp: nowIso,
+            detail: discordRes.delivered
+              ? `Prompt Interrupt delivered to Discord channel.`
+              : `Discord delivery failed after ${discordRes.attempts} attempts.`,
+          });
+          externalChannelDispatched = true;
+        }
+
+        // 4. Telegram Bot
+        if (hasTelegram) {
+          const tgText = formatTelegramAlert({ briefing, record, isEscalation, profile });
+          const tgUrl = `https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`;
+          const tgRes = await this.postWebhookWithRetry(tgUrl, receiptId, {
+            chat_id: tgChatId,
+            text: tgText,
+            parse_mode: 'Markdown',
+          });
+          batchReceipts.push({
+            receiptId: `tg-${receiptId}`,
+            userId: profile.id,
+            accessionId: record.accessionId,
+            deliveryLane: 'prompt_interrupt',
+            track: record.track,
+            channel: 'telegram',
+            status: tgRes.delivered ? 'delivered' : 'failed',
+            timestamp: nowIso,
+            detail: tgRes.delivered
+              ? `Prompt Interrupt delivered to Telegram chat ${tgChatId}.`
+              : `Telegram delivery failed after ${tgRes.attempts} attempts.`,
+          });
+          externalChannelDispatched = true;
+        }
+
+        // If no external integration was configured, record durable in-app delivery
+        if (!externalChannelDispatched) {
           batchReceipts.push({
             receiptId,
             userId: profile.id,

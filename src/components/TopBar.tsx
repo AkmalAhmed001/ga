@@ -1,7 +1,7 @@
 import { Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import { UserProfile } from '../intelligence/types';
 
-export type ActiveTab = 'briefings' | 'pool' | 'priorities' | 'architecture';
+export type ActiveTab = 'briefings' | 'pool' | 'priorities' | 'reviews' | 'architecture';
 
 interface TopBarProps {
   activeTab: ActiveTab;
@@ -13,6 +13,7 @@ interface TopBarProps {
   isSweeping: boolean;
   adminUnlocked: boolean;
   adminAuthConfigured: boolean;
+  authRole?: 'admin' | 'user' | null;
   onOpenAdminAuth: () => void;
 }
 
@@ -20,6 +21,7 @@ const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'briefings', label: 'Briefings' },
   { id: 'pool', label: 'Central Pool' },
   { id: 'priorities', label: 'Priorities' },
+  { id: 'reviews', label: 'Reviews & Benchmarks' },
   { id: 'architecture', label: 'Architecture' },
 ];
 
@@ -33,6 +35,7 @@ export function TopBar({
   isSweeping,
   adminUnlocked,
   adminAuthConfigured,
+  authRole = null,
   onOpenAdminAuth,
 }: TopBarProps) {
   return (
@@ -75,7 +78,7 @@ export function TopBar({
           })}
         </nav>
 
-        {/* Zone 3: Isolated profile switcher + admin unlock + primary Sweep action */}
+        {/* Zone 3: Isolated profile switcher + auth access + primary Sweep action */}
         <div className="flex items-center gap-2 shrink-0">
           {profiles.length > 0 && (
             <select
@@ -92,29 +95,39 @@ export function TopBar({
             </select>
           )}
 
-          {(adminAuthConfigured || adminUnlocked) && (
-            <button
-              type="button"
-              onClick={onOpenAdminAuth}
-              title={
-                adminUnlocked
-                  ? 'Admin token active in memory (click to manage or lock)'
-                  : 'Unlock admin session to save profiles, run sweeps, or view private briefings'
-              }
-              className={`inline-flex items-center gap-1.5 h-9 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                adminUnlocked
-                  ? 'text-[#1E6B4B] bg-[#ECFDF5] border-[#A7F3D0] hover:bg-[#D1FAE5]'
-                  : 'text-[#57534E] bg-white border-[#D8D1C6] hover:border-[#1B3B6F] hover:text-[#181715]'
-              }`}
-            >
-              {adminUnlocked ? (
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-              <span className="hidden sm:inline">{adminUnlocked ? 'Unlocked' : 'Admin'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onOpenAdminAuth}
+            title={
+              authRole === 'admin'
+                ? 'Admin token active in memory (click to manage, issue user tokens, or lock)'
+                : authRole === 'user'
+                  ? 'External user token active in memory (click to switch or lock)'
+                  : adminAuthConfigured
+                    ? 'Sign in with Master Admin Token or External User Token'
+                    : 'Open Authentication & External User Token Portal'
+            }
+            className={`inline-flex items-center gap-1.5 h-9 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              adminUnlocked
+                ? 'text-[#1E6B4B] bg-[#ECFDF5] border-[#A7F3D0] hover:bg-[#D1FAE5]'
+                : 'text-[#57534E] bg-white border-[#D8D1C6] hover:border-[#1B3B6F] hover:text-[#181715]'
+            }`}
+          >
+            {adminUnlocked ? (
+              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">
+              {authRole === 'admin'
+                ? 'Admin'
+                : authRole === 'user'
+                  ? 'User Auth'
+                  : adminAuthConfigured
+                    ? 'Sign In'
+                    : 'Auth'}
+            </span>
+          </button>
 
           <button
             type="button"

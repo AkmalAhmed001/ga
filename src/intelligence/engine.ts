@@ -15,6 +15,8 @@ import {
   CanonicalDomainTag,
   CatalystAtom,
   CatalystCoherenceAudit,
+  CausalEvidenceChain,
+  CausalEvidenceStage,
   CentralPoolEvent,
   ClassifiedSourceProvenance,
   ComplianceCheckResult,
@@ -54,6 +56,7 @@ import {
   SourceEvidence,
   SourceProvenanceRole,
   SourceReliabilityLevel,
+  TemporalContextInfo,
   UserBasketConcentration,
   UserDispatchRecord,
   UserPriority,
@@ -1499,7 +1502,7 @@ export function inferSystemicBlindSpotMechanism(
       corpus
     )
   ) {
-    return 'G7 sovereign term-premium and yen-funded cross-currency liquidity channel: simultaneous Japanese balance-sheet tightening and sticky Eurozone services inflation can lift global sovereign yields, narrow carry spreads, and tighten USD/cross-currency institutional funding elasticity.';
+    return 'G7 sovereign term-premium and yen-funded cross-currency liquidity channel (plausible transmission mechanism — actual repatriation and downstream asset impact unconfirmed without FX-hedged spread and institutional flow data): simultaneous Japanese balance-sheet tightening and sticky Eurozone services inflation can lift global sovereign yields, narrow carry spreads, and pressure USD/cross-currency funding elasticity.';
   }
 
   if (
@@ -1534,6 +1537,75 @@ export function inferSystemicBlindSpotMechanism(
   }
 
   return null;
+}
+
+/**
+ * Audit Target 3: Verifies whether a global systemic shock genuinely bridges to at least one
+ * of a user profile's three monitored stakes before permitting a cap-bypassing Prompt Interrupt.
+ * Prevents excessive cross-profile interrupt blasts on high-severity events unrelated to a persona.
+ */
+export function hasProfileSystemicBridge(
+  event: Pick<CentralPoolEvent, 'headline' | 'region' | 'keywords' | 'sections' | 'domain'>,
+  profile: Pick<UserProfile, 'priorities'>,
+  blindSpotMechanism: string | null
+): boolean {
+  if (!blindSpotMechanism) return false;
+  const eventCorpus = [
+    event.headline,
+    event.region,
+    ...(event.keywords ?? []),
+    event.sections?.event ?? '',
+    blindSpotMechanism,
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  const profileCorpus = profile.priorities
+    .map((p) => `${p.focusTitle} ${p.exposureContext} ${p.keywords.join(' ')}`)
+    .join(' ')
+    .toLowerCase();
+
+  const isRatesLiquidityMech =
+    /\b(boj|ecb|fed|fomc|clearing|clearinghouse|sovereign|repo|collateral|yen|carry|term-premium|cross-currency)\b/.test(
+      eventCorpus
+    );
+  const isEnergyMaritimeMech =
+    /\b(hormuz|bab el-mandeb|red sea|tanker|maritime|shipping|crude|brent|wti|oil|lng|chokepoint)\b/.test(
+      eventCorpus
+    );
+  const isComputeInfraMech =
+    /\b(semiconductor|lithography|export control|foundry|subsea cable|power grid|gpu|data cent(?:er|re))\b/.test(
+      eventCorpus
+    );
+
+  if (
+    isRatesLiquidityMech &&
+    /\b(rates|yield|yields|sovereign|treasury|gilt|gilts|fx|dollar|pkr|imf|equities|nasdaq|crypto|bitcoin|liquidity|banking|credit|bond)\b/.test(
+      profileCorpus
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    isEnergyMaritimeMech &&
+    /\b(crude|brent|wti|oil|energy|shipping|maritime|freight|chokepoint|inflation|cpi|pakistan|diesel|ogra|equities|nasdaq)\b/.test(
+      profileCorpus
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    isComputeInfraMech &&
+    /\b(semiconductor|semiconductors|nasdaq|ai|tech|equities|chips|supply chain|capex|manufacturing|cloud|datacenter)\b/.test(
+      profileCorpus
+    )
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 export function clampDailyCap(cap: number): 2 | 3 | 4 | 5 {
@@ -1743,9 +1815,9 @@ export function hasDigitalAssetMarketStructureContext(corpus: string): boolean {
 }
 
 const FINANCE_MACRO_SIGNAL_PATTERNS: RegExp[] = [
-  /\b(federal reserve|fomc|ecb|european central bank|boj|bank of japan|bank of england|boe|sbp|state bank|central bank|policy rate|interest rate|rate cut|rate hike|raise rates|inflation|cpi|pce|yields?|treasur(?:y|ies)|gilts?|jgb|repo|liquidity|quantitative tightening|balance sheet|monetary|fednow)\b/i,
+  /\b(federal reserve|fomc|fed\s+(?:official|governor|chair|vice\s+chair|president|policymaker|staff|minutes|report)|ecb|european central bank|boj|bank of japan|bank of england|boe|sbp|state bank|central bank|policy rate|interest rate|rate cut|rate hike|raise rates|inflation|cpi|pce|yields?|treasur(?:y|ies)|gilts?|jgb|repo|liquidity|quantitative tightening|balance sheet|monetary|fednow|bis|fsb)\b/i,
   /\b(imf|tranche|world bank|adb|sovereign|eurobond|fiscal|budget|taxation|fbr|revenue|deficit|debt ceiling|appropriations?|chancellor|privatisation|privatization|remittances?|fx reserves?|foreign reserves?|exchange rate|forex|dollar|rupee|pkr|yen|sterling|gbp|currency)\b/i,
-  /\b(stablecoin|custody|etf|sec|edgar|fca|basel committee|equit(?:y|ies)|stock market|nasdaq|s&p|bond market|sovereign bond|credit spreads?|banking|bank|banks|settlement|clearing|tokenized|ipo|share placement|valuation|earnings|capex|hedge fund|derivatives|futures|options|vix|margin|collateral|binance|financial stability)\b/i,
+  /\b(stablecoin|custody|etf|sec|edgar|fca|basel committee|equit(?:y|ies)|stock market|nasdaq|s&p|bond market|sovereign bond|credit spreads?|banking|bank|banks|settlement|clearing|tokenized|ipo|share placement|valuation|earnings|capex|hedge fund|derivatives|futures|options|vix|margin|collateral|binance|financial[- ]stability|systemic[- ]risk)\b/i,
   /\b(tariffs?|ofac|ustr|export controls?|export rules?|import dut(?:y|ies)|customs|trade agreement|trade deal|trade pact|trade policy|semiconductors?|lithography|supply chains?|crude|brent|wti|oil exports?|oil production|oil inventories|pdvsa|lng|opec|diesel|gasoil|petroleum|freight|commercial shipping|shipping corridor|shipping lane|shipping insurance|maritime trade|maritime shipping|maritime corridor|maritime security|tanker|war-risk|underwriting|strait of hormuz|bab el-mandeb|port congestion|port closure|cpec|lithium|royalty|commodit(?:y|ies)|gold reserves?)\b/i,
   /\b(sanctions?)\b(?=.*\b(iran|russia|venezuela|china|oil|crude|energy|bank|treasury|ofac|trade|export|semiconductor|tanker|financial)\b)|\b(iran|russia|venezuela|china|oil|crude|energy|bank|treasury|ofac|trade|export|semiconductor|tanker|financial)\b(?=.*\b(sanctions?)\b)/i,
 ];
@@ -1759,6 +1831,95 @@ export function hasFinanceMacroRelevance(corpus: string): boolean {
     return true;
   }
   return FINANCE_MACRO_SIGNAL_PATTERNS.some((rx) => rx.test(sanitized));
+}
+
+const INSTITUTIONAL_STABILITY_ACTOR_RX =
+  /\b(fed|federal reserve|fomc|ecb|european central bank|boj|bank of japan|boe|bank of england|bis|fsb|imf|sec|cftc|occ|fdic|treasury)\b/i;
+
+const INSTITUTIONAL_STABILITY_RISK_RX =
+  /\b(financial[- ]stability|systemic[- ]risk|leverage[- ]risk|valuation[- ]risk|asset[- ]valuation|bubble|froth|contagion|credit[- ]risk|concentration[- ]risk|stability[- ]warning|risk[- ]warning|risks?)\b/i;
+
+const AI_TECH_SECTOR_BRIDGE_RX =
+  /\b(ai|artificial[- ]intelligence|generative[- ]ai|hyperscaler|semiconductors?|tech|technology|data[- ]cent(?:er|re)|compute|equit(?:y|ies)|nasdaq|nvidia)\b/i;
+
+const CRYPTO_SECTOR_BRIDGE_RX =
+  /\b(crypto(?:asset|currency)?|bitcoin|btc|ethereum|eth|stablecoin|defi|tokeniz(?:ed|ation)|digital[- ]asset)\b/i;
+
+/**
+ * Institutional policy-risk-to-sector bridge (Audit Target 1):
+ * Prevents false zero-relevance on official financial-stability warnings touching AI/Tech,
+ * digital assets, or systemic leverage even when single equity tickers ("NVDA") are omitted.
+ */
+export function detectInstitutionalPolicySectorBridge(
+  rawText: string,
+  priority?: UserPriority
+): { matched: boolean; bridgeType: 'ai_tech' | 'digital_assets' | 'macro_stability' | null; matchedTerms: string[] } {
+  const sanitized = stripNegatedAbsenceClauses(rawText);
+  if (
+    !INSTITUTIONAL_STABILITY_ACTOR_RX.test(sanitized) ||
+    !INSTITUTIONAL_STABILITY_RISK_RX.test(sanitized)
+  ) {
+    return { matched: false, bridgeType: null, matchedTerms: [] };
+  }
+
+  const hasAiTech = AI_TECH_SECTOR_BRIDGE_RX.test(sanitized);
+  const hasCrypto = CRYPTO_SECTOR_BRIDGE_RX.test(sanitized);
+
+  if (!priority) {
+    if (hasAiTech) {
+      return {
+        matched: true,
+        bridgeType: 'ai_tech',
+        matchedTerms: ['central bank financial-stability warning', 'ai / tech valuation risk'],
+      };
+    }
+    if (hasCrypto) {
+      return {
+        matched: true,
+        bridgeType: 'digital_assets',
+        matchedTerms: ['regulator financial-stability warning', 'digital-asset stability risk'],
+      };
+    }
+    return { matched: false, bridgeType: null, matchedTerms: [] };
+  }
+
+  const pSig = `${priority.focusTitle} ${priority.exposureContext} ${priority.keywords.join(' ')}`.toLowerCase();
+
+  if (
+    hasAiTech &&
+    /\b(nasdaq|us tech|tech equities|nvidia|semiconductor|semiconductors|ai infrastructure|equity|equities|us equities)\b/.test(pSig)
+  ) {
+    return {
+      matched: true,
+      bridgeType: 'ai_tech',
+      matchedTerms: ['official financial-stability warning', 'ai / tech sector risk'],
+    };
+  }
+
+  if (
+    hasCrypto &&
+    /\b(bitcoin|crypto|stablecoin|custody|digital asset|digital assets)\b/.test(pSig)
+  ) {
+    return {
+      matched: true,
+      bridgeType: 'digital_assets',
+      matchedTerms: ['official financial-stability warning', 'digital-asset risk'],
+    };
+  }
+
+  if (
+    (hasAiTech || /\bfinancial[- ]stability\b/i.test(sanitized)) &&
+    /\b(federal reserve|fomc|financial|systemic|macro|rates|treasury yields)\b/.test(pSig) &&
+    priority.domain !== IntelligenceDomain.GEOPOLITICS
+  ) {
+    return {
+      matched: true,
+      bridgeType: 'macro_stability',
+      matchedTerms: ['official financial-stability warning', 'macro / equity valuation risk'],
+    };
+  }
+
+  return { matched: false, bridgeType: null, matchedTerms: [] };
 }
 
 export function classifyProfileTier(profile: Pick<UserProfile, 'priorities'>): ProfileTier {
@@ -1939,6 +2100,15 @@ function evaluateMacroSleeveStake(
     matchedTerms.push(...hits);
   }
 
+  // Audit Target 1: Official Fed/ECB/BIS AI or tech financial-stability warnings qualify Nasdaq/Tech sleeve
+  if (!isRoutineCommentary && allowedSleeves.includes('nasdaqTech') && !matchedSleeves.includes('nasdaqTech')) {
+    const policyBridge = detectInstitutionalPolicySectorBridge(rawSegmentText);
+    if (policyBridge.matched && policyBridge.bridgeType === 'ai_tech') {
+      matchedSleeves.push('nasdaqTech');
+      matchedTerms.push(...policyBridge.matchedTerms);
+    }
+  }
+
   const hasPrimaryAssetLink =
     matchedSleeves.includes('nasdaqTech') ||
     matchedSleeves.includes('chinaAi') ||
@@ -2087,6 +2257,14 @@ export function scorePersonalRelevance(
         }
       }
 
+      // Audit Target 1 fallback: institutional financial-stability warning bridged to matching broad priority
+      if (matchedKeywords.length === 0) {
+        const policyBridge = detectInstitutionalPolicySectorBridge(sanitizedSegments, priority);
+        if (policyBridge.matched && passesFinanceMacroGate) {
+          matchedKeywords.push(...policyBridge.matchedTerms);
+        }
+      }
+
       // Deduplicate canonical synonym/alias pairs so one word ("Bitcoin") never scores twice ("bitcoin" + "btc")
       matchedKeywords = deduplicateCanonicalKeywords(matchedKeywords);
 
@@ -2132,6 +2310,7 @@ export function scorePersonalRelevance(
         'opec', 'hormuz', 'strait of hormuz', 'ofac', 'ustr', 'gilt', 'gilts',
         'basel', 'sec', 'fca', 'export controls', 'export control', 'tariffs', 'tariff',
         'sanctions', 'sanction', 'sovereign', 'eurobond', 'treasury', 'treasuries',
+        'official financial-stability warning',
       ]);
       if (
         matchedKeywords.length === 1 &&
@@ -2480,6 +2659,13 @@ export function buildProfileTailoredAnalysis(params: {
   const cleanUnconfirmed = scrubText(unconfirmed);
   const cleanEscalationExplanation = scrubText(escalationExplanation);
   const cleanBlindSpotMechanism = blindSpotMechanism ? scrubText(blindSpotMechanism) : undefined;
+  const causalEvidenceChain = buildCausalEvidenceChain({
+    event,
+    corroboration,
+    marketRegime,
+    blindSpotMechanism: cleanBlindSpotMechanism ?? inferSystemicBlindSpotMechanism(event),
+    proposedMechanismText: cleanWhy,
+  });
 
   const summaryText = scrubText(
     `WHAT: ${cleanWhat} WHY: ${cleanWhy} WHERE: ${cleanWhere} UNCONFIRMED: ${cleanUnconfirmed}`
@@ -2499,6 +2685,7 @@ export function buildProfileTailoredAnalysis(params: {
     directConnectionEstablished,
     catalystAudit,
     marketDirectionCheck,
+    causalEvidenceChain,
     summaryText,
   };
 }
@@ -2524,10 +2711,10 @@ function buildBroadMarketsCryptoMechanism(
   tapeNote: string
 ): string {
   if (/\b(boj|bank of japan|jgb|ecb|eurozone|yen|carry)\b/.test(rawTextLower)) {
-    return `Evaluated for global capital-market liquidity: central-bank balance-sheet shifts and sticky services inflation affect yen-funded carry mechanics, cross-currency basis spreads, sovereign bond yields, equity discount rates, and institutional digital-asset/crypto liquidity elasticity. ${tapeNote}`;
+    return `Evaluated for global capital-market liquidity (structurally plausible channel; actual institutional repatriation and downstream asset impact remain unconfirmed pending JGB–UST FX-hedged spread and custody/TIC flow data): central-bank balance-sheet shifts and sticky services inflation can alter yen-funded carry economics, cross-currency basis spreads, sovereign bond yields, equity discount rates, and digital-asset/crypto liquidity elasticity. ${tapeNote}`;
   }
   if (/\b(clearing|clearinghouse|settlement|repo|collateral|haircut|sovereign (?:debt|bond|auction|default))\b/.test(rawTextLower)) {
-    return `Evaluated for global capital-market liquidity: sovereign debt auction stress and clearinghouse repo collateral haircuts widen dollar funding spreads, tighten institutional margin capacity, and pressure cross-asset equity and digital-asset liquidity. ${tapeNote}`;
+    return `Evaluated for global capital-market liquidity: sovereign debt auction stress and clearinghouse repo collateral haircuts can widen dollar funding spreads, tighten institutional margin capacity, and pressure cross-asset equity and digital-asset liquidity. ${tapeNote}`;
   }
   if (/\b(strait of hormuz|hormuz|persian gulf|tanker|war-risk|brent|wti|crude|shipping insurance)\b/.test(rawTextLower)) {
     return `Evaluated for global capital-market liquidity: maritime chokepoint and marine war-risk underwriting friction feed through energy and freight inflation expectations into sovereign bond yields, USD funding conditions, and risk-asset/crypto liquidity. ${tapeNote}`;
@@ -2554,6 +2741,207 @@ function buildBroadMarketsCryptoMechanism(
     return `Evaluated for global markets and digital-asset monitoring: ${escalationExplanation} ${tapeNote}`;
   }
   return `Evaluated for global markets and digital-asset liquidity: ${escalationExplanation} ${tapeNote}`;
+}
+
+/**
+ * Core Epistemic Discipline:
+ * Separates verified primary event facts from proposed transmission mechanisms,
+ * intermediate observable indicators (explicitly naming missing indicators), and
+ * downstream asset/portfolio consequences (which remain Unconfirmed until evidenced).
+ */
+export function buildCausalEvidenceChain(params: {
+  event: CentralPoolEvent;
+  corroboration?: CorroborationBreakdown;
+  marketRegime?: MarketRegimeSnapshot | null;
+  blindSpotMechanism?: string | null;
+  proposedMechanismText?: string;
+  marketConfirmationStatus?: 'CONFIRMED' | 'UNCONFIRMED_FLAT' | 'DIVERGENT' | 'NO_LIVE_BENCHMARK';
+  attributionLevel?: 'high' | 'moderate' | 'low' | 'unattributable';
+  observedSummary?: string;
+}): CausalEvidenceChain {
+  const {
+    event,
+    corroboration = calculateCorroborationScore(event.sources, event.deduplicatedCount),
+    marketRegime,
+    blindSpotMechanism,
+    proposedMechanismText,
+    marketConfirmationStatus,
+    attributionLevel,
+    observedSummary,
+  } = params;
+
+  const corpusLower = [
+    event.headline,
+    event.region,
+    ...(event.keywords ?? []),
+    event.sections?.event ?? '',
+    getNonMetricEventContext(event),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  const hasAllegation = ALLEGATION_OR_UNVERIFIED_CLAIM_PATTERN.test(
+    `${event.headline} ${event.sections?.event ?? ''}`
+  );
+  const marketCheck = inspectMarketDirectionCoverage(
+    event.sections?.directWireFallback?.active_market_direction ?? marketRegime
+  );
+
+  // Stage 1: Event Fact Verification
+  let factStatus: CausalEvidenceStage['status'] = 'single_source_unverified';
+  let factStatusLabel = 'Single-Source Unverified';
+  let factDetail = `Single-source reporting (${event.sources[0]?.publisher ?? 'wire'}); primary institutional filing or independent second source pending.`;
+
+  if (corroboration.originalDisclosures >= 1 && !hasAllegation) {
+    factStatus = 'verified_disclosure';
+    factStatusLabel =
+      corroboration.independentConfirmations >= 1
+        ? 'Verified · Corroborated Disclosure'
+        : 'Verified · Primary Disclosure';
+    factDetail = `Confirmed event development (${corroboration.originalDisclosures} primary disclosure${corroboration.originalDisclosures > 1 ? 's' : ''}, ${corroboration.independentConfirmations} independent confirmation${corroboration.independentConfirmations === 1 ? '' : 's'}): ${event.headline}.`;
+  } else if (
+    !hasAllegation &&
+    (corroboration.independentConfirmations >= 1 || corroboration.sameDisclosureReporting >= 2)
+  ) {
+    factStatus = 'corroborated_reporting';
+    factStatusLabel = 'Corroborated Reporting';
+    factDetail = `Multiple sources (${corroboration.distinctPublishers} publishers) report consistent event facts for: ${event.headline}.`;
+  } else if (hasAllegation && corroboration.hasPrimaryOfficial) {
+    factStatus = 'single_source_unverified';
+    factStatusLabel = 'Statement Verified · Claim Unproven';
+    factDetail = `Official statement recorded, while underlying allegations/claims remain unverified: ${event.headline}.`;
+  }
+
+  // Domain-specific mechanisms, intermediate observables, missing indicators, and downstream assets
+  const isCarryG7 = /\b(boj|bank of japan|jgb|ecb|eurozone|yen|carry)\b/.test(corpusLower);
+  const isFedAiStability =
+    INSTITUTIONAL_STABILITY_ACTOR_RX.test(corpusLower) &&
+    INSTITUTIONAL_STABILITY_RISK_RX.test(corpusLower) &&
+    AI_TECH_SECTOR_BRIDGE_RX.test(corpusLower);
+  const isOilShipping = /\b(hormuz|bab el-mandeb|red sea|tanker|crude|brent|wti|opec)\b/.test(corpusLower);
+  const isTariffTrade = /\b(tariff|ustr|ofac|sanction|export control)\b/.test(corpusLower);
+
+  let mechanismDetail =
+    proposedMechanismText?.trim() ||
+    blindSpotMechanism ||
+    'Potential cross-asset funding, discount-rate, or sector margin transmission based on policy/macro linkage.';
+  let missingIndicators: string[] = [];
+  let downstreamTargets = 'affected equity, sovereign rate, FX, or commodity benchmarks';
+
+  if (isCarryG7) {
+    mechanismDetail =
+      'Potential yen carry-trade funding adjustment and G7 sovereign term-premium repricing via higher JGB yields and firmer Eurozone rates.';
+    missingIndicators = [
+      'JGB–UST 3M FX-hedged yield differential',
+      'Japanese institutional TIC / custody repatriation flows',
+      'USD/JPY 3M cross-currency basis swap & CFTC speculative positioning',
+    ];
+    downstreamTargets = 'Nasdaq/US Tech multiples, US10Y yields, or Crude demand balances';
+  } else if (isFedAiStability) {
+    mechanismDetail =
+      'Official financial-stability scrutiny could influence hyperscaler leverage conditions, AI infrastructure capex underwriting, or tech valuation multiples if translated into supervisory guidance or tighter financial conditions.';
+    missingIndicators = [
+      'Hyperscaler / AI-datacenter corporate credit spreads & debt issuance terms',
+      'Broker margin debt & leveraged single-stock / tech ETF positioning flows',
+      'Formal Federal Reserve supervisory guidance or FinCEN/FSB rulemaking',
+    ];
+    downstreamTargets = 'Nasdaq-100 valuations, AI semiconductor capex, or digital-asset risk appetite';
+  } else if (isOilShipping) {
+    mechanismDetail =
+      'Elevated maritime transit risk or underwriting friction could widen physical crude risk premiums if commercial vessel throughput measurably declines.';
+    missingIndicators = [
+      'AIS tanker transit volumes across the maritime chokepoint',
+      'Verified war-risk marine hull & cargo underwriting quotes',
+      'Brent M1–M6 front-month timespread backwardation',
+    ];
+    downstreamTargets = 'Brent/WTI spot supply balances, refinery runs, and headline inflation expectations';
+  } else if (isTariffTrade) {
+    mechanismDetail =
+      'Policy tariff or export-licensing adjustments could reshape cross-border input costs and sector margins once statutory schedules take effect.';
+    missingIndicators = [
+      'Final statutory Federal Register / USTR / BIS effective date & exemption list',
+      'Affected issuer gross-margin and capex guidance revisions',
+      'Bilateral customs clearance volumes & container freight rates',
+    ];
+    downstreamTargets = 'sector earnings revisions, sovereign inflation swaps, and bilateral FX';
+  } else {
+    missingIndicators = [
+      'Primary cross-currency basis / funding spread confirmation',
+      'Institutional flow or positioning data confirming second-order transmission',
+    ];
+  }
+
+  // Stage 3: Intermediate Observable Check
+  let observableStatus: CausalEvidenceStage['status'] = 'indicator_missing';
+  let observableStatusLabel = 'Indicators Missing / Unobserved';
+  let observableDetail = '';
+
+  if (marketConfirmationStatus === 'CONFIRMED' && observedSummary) {
+    observableStatus = 'observed_in_tape';
+    observableStatusLabel = 'Partial Tape Move · Key Mechanism Indicators Missing';
+    observableDetail = `Primary quote movement observed (${observedSummary}), but intermediate structural mechanism metrics (${missingIndicators[0]}) remain unobserved.`;
+  } else if (marketConfirmationStatus === 'DIVERGENT' || marketConfirmationStatus === 'UNCONFIRMED_FLAT') {
+    observableStatus = 'divergent_or_muted';
+    observableStatusLabel =
+      marketConfirmationStatus === 'DIVERGENT' ? 'Tape Divergent · Missing Flow Data' : 'Tape Muted (<1.25σ) · Missing Data';
+    observableDetail = observedSummary
+      ? `Observed tape (${observedSummary}) does not confirm active transmission; ${missingIndicators.slice(0, 2).join('; ')} unavailable.`
+      : `Primary market reaction is muted (<1.25σ) or divergent, and intermediate mechanism indicators remain missing.`;
+  } else if (marketCheck.hasLiveReadings) {
+    observableStatus = 'indicator_missing';
+    observableStatusLabel = 'Benchmark Snapshot Partial · Mechanism Indicators Missing';
+    observableDetail = `Headline event lacks direct flow/basis confirmation for the proposed mechanism; missing: ${missingIndicators.slice(0, 2).join(', ')}.`;
+  } else {
+    observableStatus = 'indicator_missing';
+    observableStatusLabel = 'Unobserved / Indicator Missing';
+    observableDetail = `Contemporaneous tape and intermediate flow indicators (${missingIndicators.slice(0, 2).join(', ')}) are unavailable or missing.`;
+  }
+
+  // Stage 4: Downstream Impact — NEVER claimed proven unless confirmed >= 1.25σ with high attribution
+  const impactConfirmed =
+    marketConfirmationStatus === 'CONFIRMED' && attributionLevel === 'high';
+  const impactStatus: CausalEvidenceStage['status'] = impactConfirmed ? 'confirmed_impact' : 'unconfirmed';
+  const impactStatusLabel = impactConfirmed ? 'Co-Occurring Repricing (Non-Exclusive)' : 'Unconfirmed';
+  const impactDetail = impactConfirmed
+    ? `Primary benchmark repriced alongside event (${observedSummary ?? '>= 1.25σ'}) with clean attribution, though single-cause institutional flows remain provisional.`
+    : `Actual institutional positioning shifts and downstream impact on ${downstreamTargets} remain unconfirmed.`;
+
+  return {
+    headlineClaim: event.headline,
+    stages: [
+      {
+        stage: 'event_fact',
+        label: '1. Event / Catalyst Fact',
+        status: factStatus,
+        statusLabel: factStatusLabel,
+        detail: scrubText(factDetail),
+      },
+      {
+        stage: 'proposed_mechanism',
+        label: '2. Proposed Transmission Mechanism',
+        status: 'plausible_unproven',
+        statusLabel: 'Structurally Plausible · Unproven',
+        detail: scrubText(mechanismDetail),
+      },
+      {
+        stage: 'intermediate_observable',
+        label: '3. Intermediate Observable & Indicators',
+        status: observableStatus,
+        statusLabel: observableStatusLabel,
+        detail: scrubText(observableDetail),
+        missingIndicators,
+      },
+      {
+        stage: 'downstream_impact',
+        label: '4. Downstream Portfolio / Asset Impact',
+        status: impactStatus,
+        statusLabel: impactStatusLabel,
+        detail: scrubText(impactDetail),
+      },
+    ],
+    summaryNote:
+      'Epistemic discipline: recognizing a verified event or plausible transmission channel is never treated as proof that institutional flows or downstream asset impacts have occurred.',
+  };
 }
 
 const GENERIC_POLITICAL_RHETORIC_PATTERN =
@@ -2760,9 +3148,15 @@ export function assessAttentionWorthyDevelopment(params: {
             .filter((k) => k.length >= 2 && !STOPWORDS.has(k))
         )
       );
-      const matched = deduplicateCanonicalKeywords(
+      let matched = deduplicateCanonicalKeywords(
         explicitKeywords.filter((kw) => corpusMatchesBroadKeyword(sanitizedCorpus, kw))
       );
+      if (matched.length === 0) {
+        const policyBridge = detectInstitutionalPolicySectorBridge(sanitizedForMatch, priority);
+        if (policyBridge.matched && passesFinanceMacroGate) {
+          matched = policyBridge.matchedTerms;
+        }
+      }
       if (matched.length === 0) continue;
       const substantive = matched.filter((kw) => !GEO_ONLY_TERMS.has(kw));
       if (substantive.length === 0 || !passesFinanceMacroGate) continue;
@@ -2822,30 +3216,37 @@ const hasContagionForBlindSpot =
 let connectionStrength: ExposureConnectionStrength = 'no_material_connection';
 if (!isRoutineCommentary && !isCounterNarcotics && !isGenericPoliticalStatement && hasCredibleSignal) {
   if (bestDirect) {
-    const onlyIndirectMacroSleeves =
-      bestDirect.matchedSleeves.length > 0 &&
-      bestDirect.matchedSleeves.every((s) => s === 'ratesCore' || s === 'exogenousShocks');
-    if (confidenceTier === 'developing_uncorroborated') {
-      connectionStrength = 'emerging';
-    } else if (isVenezuelaOilEvent || onlyIndirectMacroSleeves || isHormuzIndirectTransitRisk) {
-      connectionStrength = 'credible_indirect';
-    } else if (
-      isUnimplementedExploratorySignal ||
-      (PRELIMINARY_SIGNAL_PATTERN.test(headlineAndEvent) &&
-        confidenceTier !== 'primary_corroborated' &&
-        !corroboration.hasPrimaryOfficial)
-    ) {
-      connectionStrength = 'emerging';
-    } else {
-      connectionStrength = 'direct';
-    }
-  } else if (
-    blindSpotMechanism !== null &&
-    event.globalSignificance >= GLOBAL_THRESHOLD &&
-    hasContagionForBlindSpot
-  ) {
+  const onlyPolicyStabilityBridge =
+    bestDirect !== null &&
+    detectInstitutionalPolicySectorBridge(rawSegmentText, bestDirect.priority).matched &&
+    bestDirect.matchedTerms.every((t) =>
+      ['official financial-stability warning', 'ai / tech sector risk', 'digital-asset risk', 'macro / equity valuation risk', 'fed financial-stability warning', 'ai valuation/leverage risk'].includes(t)
+    );
+  const onlyIndirectMacroSleeves =
+    bestDirect !== null &&
+    bestDirect.matchedSleeves.length > 0 &&
+    bestDirect.matchedSleeves.every((s) => s === 'ratesCore' || s === 'exogenousShocks');
+  if (confidenceTier === 'developing_uncorroborated' && !onlyPolicyStabilityBridge) {
+    connectionStrength = 'emerging';
+  } else if (isVenezuelaOilEvent || onlyIndirectMacroSleeves || isHormuzIndirectTransitRisk || onlyPolicyStabilityBridge) {
     connectionStrength = 'credible_indirect';
+  } else if (
+    isUnimplementedExploratorySignal ||
+    (PRELIMINARY_SIGNAL_PATTERN.test(headlineAndEvent) &&
+      confidenceTier !== 'primary_corroborated' &&
+      !corroboration.hasPrimaryOfficial)
+  ) {
+    connectionStrength = 'emerging';
+  } else {
+    connectionStrength = 'direct';
   }
+} else if (
+  blindSpotMechanism !== null &&
+  event.globalSignificance >= GLOBAL_THRESHOLD &&
+  hasContagionForBlindSpot
+) {
+  connectionStrength = 'credible_indirect';
+}
 }
 
   const qualifiesAttentionWorthy =
@@ -3191,6 +3592,14 @@ if (!isRoutineCommentary && !isCounterNarcotics && !isGenericPoliticalStatement 
       : `Global Systemic Spillover · Connection: ${formatConnectionStrengthLabel(connectionStrength)}`
   );
 
+  const causalEvidenceChain = buildCausalEvidenceChain({
+    event,
+    corroboration,
+    marketRegime,
+    blindSpotMechanism,
+    proposedMechanismText: eventSpecificCausalConnection,
+  });
+
   const whatIsNotYetKnown = scrubText(confirmationGaps.slice(0, 2).join(' '));
 
   const classificationReason =
@@ -3223,6 +3632,7 @@ if (!isRoutineCommentary && !isCounterNarcotics && !isGenericPoliticalStatement 
     whatIsNotYetKnown,
     whatRemainsUnconfirmed: whatIsNotYetKnown,
     classificationReason: scrubText(classificationReason),
+    causalEvidenceChain,
   };
 }
 
@@ -3639,10 +4049,18 @@ export function evaluateDistributionPolicy(
         blindSpotMechanism !== null &&
         (hasContagion || event.globalSignificance >= 82 || event.criticalOverride);
 
+      const hasSystemicBridge =
+        blindSpotMechanism !== null &&
+        hasProfileSystemicBridge(event, profile, blindSpotMechanism);
+      const isSpecificTier = classifyProfileTier(profile) === 'specific';
+      const blindSpotCriticalEligible =
+        hasSystemicBridge && (!isSpecificTier || hasContagion);
+
       const isCritical =
-        (event.criticalOverride || event.globalSignificance >= CRITICAL_GLOBAL_THRESHOLD) &&
         profile.allowCriticalOverride &&
-        (isDirectStake || blindSpotMechanism !== null);
+        isCorroboratedForInterrupt &&
+        (event.criticalOverride || event.globalSignificance >= CRITICAL_GLOBAL_THRESHOLD) &&
+        (isDirectStake || blindSpotCriticalEligible);
 
       // Independent Attention-Worthy evaluation (does NOT alter Prompt Interrupt thresholds or caps)
       const preliminaryAttention = assessAttentionWorthyDevelopment({
@@ -3947,11 +4365,59 @@ export function evaluateDistributionPolicy(
   const consolidatedCount = activeStats?.consolidatedCount ?? 0;
   const heldCount = activeStats?.heldCount ?? 0;
 
+  const attachTemporalAndChain = (b: PersonalizedBriefing): PersonalizedBriefing => {
+    const evDateKey = eventLocalDateKey(b.event);
+    const evMs = Date.parse(`${evDateKey}T12:00:00Z`);
+    const actMs = Date.parse(`${resolvedDateKey}T12:00:00Z`);
+    const ageDaysFromActive =
+      Number.isFinite(evMs) && Number.isFinite(actMs)
+        ? Math.max(0, Math.round((actMs - evMs) / 86_400_000))
+        : 0;
+    const wireDir = b.event.sections?.directWireFallback?.active_market_direction;
+    const hasIngestionTape = Boolean(
+      wireDir &&
+        [
+          wireDir.nasdaq_1d_pct,
+          wireDir.nasdaq_7d_pct,
+          wireDir.brent_1d_pct,
+          wireDir.brent_7d_pct,
+          wireDir.us10y_yield,
+          wireDir.dxy,
+          wireDir.vix,
+        ].some((v) => typeof v === 'number' && Number.isFinite(v))
+    );
+    const isHistoricalReference =
+      ageDaysFromActive > 0 || (b.event.origin === 'archive' && ageDaysFromActive >= 1);
+    const hasLiveReadings = marketRegime
+      ? inspectMarketDirectionCoverage(marketRegime).hasLiveReadings
+      : false;
+    const temporalContext: TemporalContextInfo = {
+      eventDateKey: evDateKey,
+      activeDateKey: resolvedDateKey,
+      ageDaysFromActive,
+      isHistoricalReference,
+      marketTapeSource: hasIngestionTape
+        ? 'ingestion_snapshot'
+        : ageDaysFromActive === 0 && hasLiveReadings
+          ? 'live_reference_only'
+          : 'uncaptured',
+    };
+    return {
+      ...b,
+      temporalContext,
+      causalEvidenceChain:
+        b.causalEvidenceChain ??
+        b.tailoredAnalysis?.causalEvidenceChain ??
+        b.attentionAssessment?.causalEvidenceChain,
+    };
+  };
+
   for (const [dateKey, stats] of perDayResults.entries()) {
+    const enrichedDispatches = stats.dispatches.map(attachTemporalAndChain);
     if (dateKey === resolvedDateKey) {
-      todayDispatches.push(...stats.dispatches);
+      todayDispatches.push(...enrichedDispatches);
     } else {
-      archiveDispatches.push(...stats.dispatches);
+      archiveDispatches.push(...enrichedDispatches);
     }
   }
 

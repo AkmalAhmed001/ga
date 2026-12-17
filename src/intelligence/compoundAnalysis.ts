@@ -1,4 +1,5 @@
 import {
+  CausalEvidenceChain,
   CentralPoolEvent,
   DistributionResult,
   MarketContextSnapshot,
@@ -9,6 +10,7 @@ import {
   UserPriority,
   UserProfile,
 } from './types';
+import { buildCausalEvidenceChain } from './engine';
 import { classifyEventArchetypes, EVENT_ARCHETYPES } from './archetypeEngine';
 import {
   evaluateMarketConfirmation,
@@ -129,6 +131,7 @@ export interface WholePictureEventColumn {
   archetypeCodes: string[];
   marketConfirmation: MarketConfirmationResult;
   fourAxisAssessment: FourAxisEventAssessment;
+  causalEvidenceChain?: CausalEvidenceChain;
 }
 
 export interface StakeEventCell {
@@ -673,7 +676,13 @@ export function buildPortfolioWholePicture(params: {
     }
   }
   if (selectedEvents.length < 3) {
+    // Only backfill true recent prior-day dispatches (<= 2 calendar days old relative to active batch);
+    // never pull 10+ day old historical benchmarks (e.g. Dec 4 GA-2026-1204-01) into live Dec 16 synthesis.
     for (const b of distribution.archiveDispatches) {
+      const ageDays = b.temporalContext?.ageDaysFromActive;
+      const isRecentPriorDay =
+        typeof ageDays === 'number' ? ageDays <= 2 : true;
+      if (!isRecentPriorDay) continue;
       if (!seenIds.has(b.event.id) && selectedEvents.length < 4) {
         seenIds.add(b.event.id);
         selectedEvents.push(b.event);
@@ -899,6 +908,22 @@ export function buildPortfolioWholePicture(params: {
       attrNote = 'Benchmark repriced without a tightly corroborated primary transmission mechanism.';
     }
 
+    const observedSummary =
+      confirmation.observedBenchmarks
+        .filter((b) => !b.isStaleQuote && b.zScore1d != null)
+        .slice(0, 2)
+        .map((b) => `${b.symbol} ${b.zScore1d}σ`)
+        .join(', ') || undefined;
+
+    const causalEvidenceChain = buildCausalEvidenceChain({
+      event: ev,
+      marketRegime,
+      proposedMechanismText: primaryChannels[0],
+      marketConfirmationStatus: confirmation.status,
+      attributionLevel: attrLevel,
+      observedSummary,
+    });
+
     return {
       eventId: ev.id,
       accessionCode: ev.accessionCode,
@@ -916,6 +941,7 @@ export function buildPortfolioWholePicture(params: {
       calendarName: cal.matchedCalendar?.name ?? null,
       archetypeCodes: archCodes,
       marketConfirmation: confirmation,
+      causalEvidenceChain,
       fourAxisAssessment: {
         relevance: {
           relevant: matchedStakeSlots.length > 0 || deliveryLane !== 'other',

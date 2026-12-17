@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express, { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -14,10 +15,13 @@ import { IntelligenceDomain, UserPriority } from '../intelligence/types';
 import {
   isAdminTokenConfigured,
   isProfileReadAuthRequired,
+  RequestAuthContext,
   requireAdminAuth,
   requireProfileReadAuth,
+  requireUserOrAdminAuth,
 } from './auth';
 import { GuardianAngelDatabase, isValidIanaTimeZone } from './db';
+import { getGeminiIntegrationStatus } from './multiSourceCollector';
 import { DeliveryNotifier } from './notifier';
 import { IntelligenceScheduler } from './scheduler';
 
@@ -130,7 +134,7 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Content-Type, Authorization, X-Admin-Sweep-Token'
+          'Content-Type, Authorization, X-Admin-Sweep-Token, X-User-Token'
         );
       } else if (req.method === 'OPTIONS') {
         res.status(403).json({ error: 'Origin not permitted by CORS policy.' });
@@ -182,7 +186,8 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
 
   // Single unified auth middlewares
   const adminAuth = requireAdminAuth(env);
-  const profileReadAuth = requireProfileReadAuth(env);
+  const profileReadAuth = requireProfileReadAuth(db, env);
+  const userOrAdminAuth = requireUserOrAdminAuth(db, env);
 
   // AWS Healthcheck Endpoint (never exposes secrets; advertises auth mode so UI knows when to prompt)
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -198,6 +203,7 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
         adminTokenConfigured: isAdminTokenConfigured(env),
         profileReadAuthRequired: isProfileReadAuthRequired(env),
       },
+      gemini: getGeminiIntegrationStatus(env),
     });
   });
 
@@ -295,7 +301,9 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
 
   // Point-in-Time Historical Replay (exposes per-user stake-driven output)
   app.get('/api/replay', profileReadAuth, (req: Request, res: Response) => {
-    const userId = String(req.query.userId ?? 'user_us_ai_semis_gold_fx').trim();
+    const authCtx = (req as Request & { authContext?: RequestAuthContext }).authContext;
+    const defaultUid = authCtx?.role === 'user' && authCtx.userId ? authCtx.userId : 'user_us_ai_semis_gold_fx';
+    const userId = String(req.query.userId ?? defaultUid).trim();
     const asOfRaw = String(req.query.asOf ?? new Date().toISOString()).trim();
     if (!USER_ID_PATTERN.test(userId)) {
       res.status(400).json({ error: 'Invalid userId parameter.' });
@@ -366,13 +374,57 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
     res.status(201).json({ reviewId, summary: db.getIntelligenceQualitySummary() });
   });
 
+  // External User Authentication & Token Routes
+  app.post('/api/auth/user-login', (req: Request, res: Response) => {
+    const { userId, userToken } = req.body ?? {};
+    const cleanToken = typeof userToken === 'string' ? userToken.trim() : '';
+    if (!cleanToken) {
+      res.status(400).json({ error: 'userToken is required.' });
+      return;
+    }
+    const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+    if (cleanUserId && !USER_ID_PATTERN.test(cleanUserId)) {
+      res.status(400).json({ error: 'Invalid userId format.' });
+      return;
+    }
+    const profile = cleanUserId
+      ? db.verifyUserToken(cleanUserId, cleanToken)
+      : db.getUserProfileByToken(cleanToken);
+    if (!profile) {
+      res.status(401).json({ error: 'Invalid user ID or access token.' });
+      return;
+    }
+    res.json({ success: true, profile });
+  });
+
+  app.post('/api/auth/generate-token', adminAuth, (req: Request, res: Response) => {
+    const cleanUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+    if (!cleanUserId || !USER_ID_PATTERN.test(cleanUserId)) {
+      res.status(400).json({ error: 'Valid userId is required.' });
+      return;
+    }
+    const newToken = `ga-tok-${crypto.randomBytes(16).toString('hex')}`;
+    const updated = db.updateUserToken(cleanUserId, newToken);
+    if (!updated) {
+      res.status(404).json({ error: `User profile '${cleanUserId}' not found.` });
+      return;
+    }
+    res.json({ success: true, userId: cleanUserId, userToken: newToken, profile: updated });
+  });
+
   // Isolated Multi-User Stake Profiles
-  app.get('/api/profiles', profileReadAuth, (_req: Request, res: Response) => {
+  app.get('/api/profiles', profileReadAuth, (req: Request, res: Response) => {
+    const authCtx = (req as Request & { authContext?: RequestAuthContext }).authContext;
+    if (authCtx?.role === 'user' && authCtx.userId) {
+      const single = db.getUserProfile(authCtx.userId);
+      res.json({ profiles: single ? [single] : [] });
+      return;
+    }
     const profiles = db.getAllUserProfiles();
     res.json({ profiles });
   });
 
-  app.put('/api/profiles/:userId', adminAuth, (req: Request, res: Response) => {
+  app.put('/api/profiles/:userId', userOrAdminAuth, (req: Request, res: Response) => {
     const userId = String(req.params.userId ?? '').trim();
     if (!USER_ID_PATTERN.test(userId)) {
       res.status(400).json({ error: 'Invalid user profile identifier.' });
@@ -502,10 +554,14 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
 
   // Structured Decision Audit Trail — gated by profileReadAuth (exposes per-user stake routing)
   app.get('/api/audit', profileReadAuth, (req: Request, res: Response) => {
-    const rawUserId = typeof req.query.userId === 'string' ? req.query.userId.trim() : undefined;
+    const authCtx = (req as Request & { authContext?: RequestAuthContext }).authContext;
+    let rawUserId = typeof req.query.userId === 'string' ? req.query.userId.trim() : undefined;
     if (rawUserId && !USER_ID_PATTERN.test(rawUserId)) {
       res.status(400).json({ error: 'Invalid userId query parameter.' });
       return;
+    }
+    if (authCtx?.role === 'user' && authCtx.userId) {
+      rawUserId = authCtx.userId;
     }
 
     const rawLimit = Number(req.query.limit ?? 100);

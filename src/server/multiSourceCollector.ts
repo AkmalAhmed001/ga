@@ -1,4 +1,4 @@
-import { GoogleGenAI, Schema, Type } from '@google/genai';
+import { GoogleGenAI, Schema, ThinkingLevel, Type } from '@google/genai';
 import {
   buildDirectWireEvent,
   FeedProviderSpec,
@@ -293,11 +293,145 @@ export function parseYahooChartHistory(rawText: string, isYield = false): {
   }
 }
 
-function getGeminiModel(tier: 'fast' | 'deep' = 'fast'): string {
-  if (tier === 'deep') {
-    return process.env.GEMINI_PRO_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-pro';
+const DEPRECATED_GEMINI_MODELS = new Set([
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+  'gemini-pro',
+  'gemini-2.0-flash',
+  'gemini-2.0-pro',
+  'gemini-2.0-flash-thinking',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+]);
+
+const GEMINI_PLACEHOLDER_PATTERN =
+  /^(my_gemini_api_key|change_me|your_.*|placeholder.*|replace_me|none|null|undefined)$/i;
+
+function normalizeSecretValue(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
   }
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  return trimmed;
+}
+
+export function resolveGeminiApiKeyWithSource(
+  env: Record<string, string | undefined> = process.env
+): { apiKey: string | null; keySource: 'GEMINI_API_KEY' | 'GOOGLE_API_KEY' | 'API_KEY' | null } {
+  const candidates: Array<'GEMINI_API_KEY' | 'GOOGLE_API_KEY' | 'API_KEY'> = [
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'API_KEY',
+  ];
+  for (const name of candidates) {
+    const cleaned = normalizeSecretValue(env[name]);
+    if (cleaned && !GEMINI_PLACEHOLDER_PATTERN.test(cleaned)) {
+      return { apiKey: cleaned, keySource: name };
+    }
+  }
+  return { apiKey: null, keySource: null };
+}
+
+export function resolveGeminiApiKey(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  return resolveGeminiApiKeyWithSource(env).apiKey;
+}
+
+function sanitizeGeminiModelName(candidate: string | undefined, fallback: string): string {
+  const clean = (candidate ?? '').trim();
+  if (!clean) return fallback;
+  if (DEPRECATED_GEMINI_MODELS.has(clean.toLowerCase())) return fallback;
+  return clean;
+}
+
+export function getGeminiModel(
+  tier: 'fast' | 'deep' = 'fast',
+  env: Record<string, string | undefined> = process.env
+): string {
+  const fast = sanitizeGeminiModelName(env.GEMINI_MODEL, 'gemini-4-hydrogen');
+  if (tier === 'deep') {
+    return sanitizeGeminiModelName(env.GEMINI_PRO_MODEL, fast);
+  }
+  return fast;
+}
+
+export function getGeminiIntegrationStatus(
+  env: Record<string, string | undefined> = process.env
+): {
+  configured: boolean;
+  keySource: 'GEMINI_API_KEY' | 'GOOGLE_API_KEY' | 'API_KEY' | null;
+  fastModel: string;
+  deepModel: string;
+  sdk: string;
+} {
+  const resolved = resolveGeminiApiKeyWithSource(env);
+  return {
+    configured: Boolean(resolved.apiKey),
+    keySource: resolved.keySource,
+    fastModel: getGeminiModel('fast', env),
+    deepModel: getGeminiModel('deep', env),
+    sdk: '@google/genai',
+  };
+}
+
+export function classifyGeminiApiError(
+  err: unknown,
+  modelName = getGeminiModel('fast')
+): {
+  aiStatus: SchedulerRunSummary['aiStatus'];
+  overrideStatus?: SourceProviderStatus['status'];
+  providerError: string;
+  errorNote: string;
+} {
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const lower = rawMsg.toLowerCase();
+
+  if (rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED') || lower.includes('quota')) {
+    return {
+      aiStatus: 'quota-limited',
+      overrideStatus: 'Quota Limited',
+      providerError: 'API quota exceeded (429 RESOURCE_EXHAUSTED) — check billing/quota in Settings > Secrets',
+      errorNote:
+        'Gemini quota exceeded (429 RESOURCE_EXHAUSTED); direct verified RSS and market feeds operated normally.',
+    };
+  }
+
+  if (
+    rawMsg.includes('API_KEY_INVALID') ||
+    rawMsg.includes('PERMISSION_DENIED') ||
+    rawMsg.includes('UNAUTHENTICATED') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key') ||
+    /\b(400|401|403)\b/.test(rawMsg)
+  ) {
+    return {
+      aiStatus: 'unavailable',
+      overrideStatus: 'Degraded',
+      providerError: 'Gemini API key rejected (invalid or lacks permission — check GEMINI_API_KEY in Settings > Secrets)',
+      errorNote:
+        'Gemini API key rejected by upstream API; verify GEMINI_API_KEY in Settings > Secrets.',
+    };
+  }
+
+  if (rawMsg.includes('NOT_FOUND') || /\b404\b/.test(rawMsg)) {
+    return {
+      aiStatus: 'unavailable',
+      overrideStatus: 'Degraded',
+      providerError: `Gemini model '${modelName}' returned 404 NOT_FOUND`,
+      errorNote: `Gemini model '${modelName}' was not found; check GEMINI_MODEL configuration.`,
+    };
+  }
+
+  return {
+    aiStatus: 'unavailable',
+    providerError: rawMsg.slice(0, 140) || 'Gemini upstream request failed',
+    errorNote: 'Gemini synthesis unavailable; direct official RSS and market feeds operated normally.',
+  };
 }
 
 export function extractMarketPricesMap(context: MarketContextSnapshot | null | undefined): Record<string, number> {
@@ -1137,14 +1271,20 @@ export async function pollMarketContext(
   return next;
 }
 
-function createGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+function createGeminiClient(
+  env: Record<string, string | undefined> = process.env
+): GoogleGenAI | null {
+  const apiKey = resolveGeminiApiKey(env);
+  if (!apiKey) {
     return null;
   }
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      timeout: 35_000,
+      retryOptions: {
+        attempts: 2,
+      },
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -1236,10 +1376,10 @@ export async function synthesizeMultiLensDossierForEvent(params: {
 
   const ai = createGeminiClient();
   if (!ai) {
-    recordProviderFailure(provider, 'GEMINI_API_KEY not configured', checkedAt, 0);
+    recordProviderFailure(provider, 'GEMINI_API_KEY not configured (Settings > Secrets)', checkedAt, 0);
     return buildFallbackEvent(
       'unavailable',
-      'Gemini API key not configured; retained Direct Verified Wire record without canned prose.'
+      'GEMINI_API_KEY not configured in Settings > Secrets; retained Direct Verified Wire record without canned prose.'
     );
   }
 
@@ -1265,14 +1405,18 @@ export async function synthesizeMultiLensDossierForEvent(params: {
     // Reject-and-regenerate: at most 2 attempts. Raw output is validated BEFORE any processing;
     // advisory drafts are discarded, never scrubbed into stored prose.
     let lastRejection = '';
+    const modelName = getGeminiModel(modelTier);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const response = await ai.models.generateContent({
-        model: getGeminiModel(modelTier),
+        model: modelName,
         contents: attempt === 0 ? prompt : `${prompt}\n\n${STRICT_ZERO_ADVICE_REGENERATION_NOTE}${lastRejection}`,
         config: {
           systemInstruction: baseSystemInstruction,
           responseMimeType: 'application/json',
           responseSchema: MULTI_LENS_DOSSIER_RESPONSE_SCHEMA as unknown as Schema,
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.LOW,
+          },
         },
       });
 
@@ -1298,7 +1442,11 @@ export async function synthesizeMultiLensDossierForEvent(params: {
         );
       }
 
-      recordProviderSuccess(provider, Date.now() - started, 1, checkedAt);
+      const latencyMs = Date.now() - started;
+      console.log(
+        `[GEMINI_API] stage=multi_lens_dossier model=${modelName} ok=true latencyMs=${latencyMs} accession=${event.accessionCode}`
+      );
+      recordProviderSuccess(provider, latencyMs, 1, checkedAt);
 
       return {
         event: {
@@ -1317,28 +1465,22 @@ export async function synthesizeMultiLensDossierForEvent(params: {
       'Multi-lens synthesis contained advisory phrasing after regeneration; rejected and retained Direct Verified Wire record.'
     );
   } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    const isQuota =
-      rawMsg.includes('429') ||
-      rawMsg.includes('RESOURCE_EXHAUSTED') ||
-      rawMsg.toLowerCase().includes('quota');
+    const modelTier = event.globalSignificance >= 88 || event.sources.length >= 3 ? 'deep' : 'fast';
+    const modelName = getGeminiModel(modelTier);
+    const classified = classifyGeminiApiError(err, modelName);
+    console.warn(
+      `[GEMINI_API] stage=multi_lens_dossier model=${modelName} ok=false reason=${classified.providerError}`
+    );
 
     recordProviderFailure(
       provider,
-      isQuota
-        ? 'API quota exceeded (429 RESOURCE_EXHAUSTED) — retained Direct Verified Wire fallback'
-        : rawMsg.slice(0, 140),
+      classified.providerError,
       checkedAt,
       Date.now() - started,
-      isQuota ? 'Quota Limited' : undefined
+      classified.overrideStatus
     );
 
-    return buildFallbackEvent(
-      isQuota ? 'quota-limited' : 'unavailable',
-      isQuota
-        ? 'Gemini quota exceeded (429); rendered Direct Verified Wire record with verified facts, source URL, market metrics, and basket tags.'
-        : 'Gemini synthesis unavailable; rendered Direct Verified Wire record.'
-    );
+    return buildFallbackEvent(classified.aiStatus, classified.errorNote);
   }
 }
 
@@ -1361,11 +1503,11 @@ export async function pollGeminiIntelligence(
 
   const ai = createGeminiClient();
   if (!ai) {
-    recordProviderFailure(provider, 'GEMINI_API_KEY not configured', checkedAt, 0);
+    recordProviderFailure(provider, 'GEMINI_API_KEY not configured (Settings > Secrets)', checkedAt, 0);
     return {
       events: [],
       aiStatus: 'unavailable',
-      errorNote: 'Gemini API key is not configured on the server; direct official feeds operated normally.',
+      errorNote: 'GEMINI_API_KEY is not configured in Settings > Secrets; direct official feeds operated normally.',
     };
   }
 
@@ -1472,6 +1614,9 @@ Rules: Strictly neutral institutional prose; zero boilerplate; zero buy, sell, s
           'You structure verified financial and geopolitical intelligence into Guardian Angel Multi-Lens Dossier JSON records. Never fabricate facts or sources and never include buy, sell, short, trim, accumulate, or hedge advice.',
         responseMimeType: 'application/json',
         responseSchema: MULTI_LENS_SWEEP_BATCH_RESPONSE_SCHEMA as unknown as Schema,
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
       },
     });
 
@@ -1566,7 +1711,11 @@ Rules: Strictly neutral institutional prose; zero boilerplate; zero buy, sell, s
       });
     });
 
-    recordProviderSuccess(provider, Date.now() - started, incomingEvents.length, checkedAt);
+    const latencyMs = Date.now() - started;
+    console.log(
+      `[GEMINI_API] stage=search_poll status=200 model=${getGeminiModel('fast')} events=${incomingEvents.length} latency=${latencyMs}ms`
+    );
+    recordProviderSuccess(provider, latencyMs, incomingEvents.length, checkedAt);
 
     return {
       events: incomingEvents,
@@ -1574,28 +1723,24 @@ Rules: Strictly neutral institutional prose; zero boilerplate; zero buy, sell, s
       errorNote: null,
     };
   } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    const isQuota =
-      rawMsg.includes('429') ||
-      rawMsg.includes('RESOURCE_EXHAUSTED') ||
-      rawMsg.toLowerCase().includes('quota');
+    const selectedModel = getGeminiModel('fast');
+    const classified = classifyGeminiApiError(err, selectedModel);
+    console.warn(
+      `[GEMINI_API] stage=search_poll status=${classified.aiStatus} model=${selectedModel} detail=${classified.providerError}`
+    );
 
     recordProviderFailure(
       provider,
-      isQuota
-        ? 'API quota exceeded (429 RESOURCE_EXHAUSTED) — direct RSS & market feeds unaffected'
-        : rawMsg.slice(0, 140),
+      classified.providerError,
       checkedAt,
       Date.now() - started,
-      isQuota ? 'Quota Limited' : undefined
+      classified.overrideStatus
     );
 
     return {
       events: [],
-      aiStatus: isQuota ? 'quota-limited' : 'unavailable',
-      errorNote: isQuota
-        ? 'Gemini AI synthesis skipped (429 quota exceeded); direct official RSS and market feeds operated normally.'
-        : 'Gemini AI synthesis unavailable; direct official RSS and market feeds operated normally.',
+      aiStatus: classified.aiStatus,
+      errorNote: classified.errorNote,
     };
   }
 }
@@ -1736,6 +1881,9 @@ ${JSON.stringify(compactInput)}`;
           },
           required: ['executiveWholePicture', 'stakeSummaries'],
         } as unknown as Schema,
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
       },
     });
 
@@ -1838,7 +1986,23 @@ ${JSON.stringify(compactInput)}`;
     };
     }
     return baseline;
-  } catch {
+  } catch (err) {
+    const classified = classifyGeminiApiError(err, modelName);
+    recordProviderFailure(
+      provider,
+      classified.providerError,
+      checkedAt,
+      Date.now() - started,
+      classified.overrideStatus
+    );
+    onUsage?.({
+      model: modelName,
+      promptTokens: Math.ceil(JSON.stringify(compactInput).length / 4),
+      outputTokens: 0,
+      accepted: false,
+      rejectionReason: classified.providerError.slice(0, 120),
+      latencyMs: Date.now() - started,
+    });
     return baseline;
   }
 }

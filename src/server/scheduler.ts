@@ -30,6 +30,7 @@ import {
   pollGeminiIntelligence,
   pollMarketContext,
   pollSingleRssProvider,
+  resolveGeminiApiKey,
   synthesizeMultiLensDossierForEvent,
   synthesizeTailoredPortfolioBrief,
 } from './multiSourceCollector';
@@ -71,12 +72,33 @@ export class IntelligenceScheduler {
   private marketContextInFlight: Promise<MarketContextSnapshot> | null = null;
   private lastMarketContextAttemptMs = 0;
 
-  constructor(db: GuardianAngelDatabase, notifier: DeliveryNotifier) {
+  constructor(
+    db: GuardianAngelDatabase,
+    notifier: DeliveryNotifier,
+    env: Record<string, string | undefined> = process.env
+  ) {
     this.db = db;
     this.notifier = notifier;
     this.sourceRegistry = new Map(
       this.db.getSourceHealthList().map((item) => [item.id, item])
     );
+    const geminiEntry = this.sourceRegistry.get('gemini-ai');
+    if (
+      geminiEntry &&
+      resolveGeminiApiKey(env) &&
+      (geminiEntry.status === 'Degraded' ||
+        geminiEntry.status === 'Circuit Open' ||
+        geminiEntry.status === 'Quota Limited') &&
+      /not configured|settings > secrets|api_key_invalid|permission_denied|not_found|404/i.test(
+        geminiEntry.lastError ?? ''
+      )
+    ) {
+      geminiEntry.status = 'Idle';
+      geminiEntry.consecutiveFailures = 0;
+      geminiEntry.circuitOpenUntil = null;
+      geminiEntry.lastError = null;
+      this.db.upsertSourceHealth(geminiEntry);
+    }
     this.marketContext = {
       fx: [],
       crypto: [],
@@ -285,7 +307,7 @@ export class IntelligenceScheduler {
       console.log(`[SWEEP_SUMMARY] ${jsonPayload}`);
     } else {
       console.log(
-        `[SWEEP_OK] ${record.sweep_id} (${record.trigger}) · ${record.feeds_ok} live feeds · ${record.items_ingested} new · ${record.items_deduped} deduped · ${record.duration_ms}ms`
+        `[SWEEP_OK] ${record.sweep_id} (${record.trigger}) · ${record.feeds_ok} live feeds · ${record.items_ingested} new · ${record.items_deduped} deduped · gemini=${record.gemini_status} · ${record.duration_ms}ms`
       );
     }
 
@@ -528,8 +550,12 @@ export class IntelligenceScheduler {
       const updatedStorylines = buildRollingStorylines(canonicalPool, 14, Date.now(), priorTheses);
       this.db.upsertStorylineTheses(updatedStorylines);
 
-      // Post-dedup Multi-Lens Gemini enrichment on top 3 corroborated high-significance Direct Verified Wire clusters
-      if (options.includeGemini !== false && aiStatus === 'active') {
+      // Post-dedup Multi-Lens Gemini enrichment on top 3 corroborated high-significance Direct Verified Wire clusters.
+      // Runs when Gemini Search succeeded OR when only Search Grounding hit free-tier 429 quota (text/JSON synthesis may still have quota).
+      if (
+        options.includeGemini !== false &&
+        (aiStatus === 'active' || (aiStatus === 'quota-limited' && resolveGeminiApiKey() !== null))
+      ) {
         const candidates = canonicalPool
           .filter((ev) => ev.processingTier === 'Direct Verified Wire' && ev.globalSignificance >= 78)
           .sort(
@@ -580,6 +606,8 @@ export class IntelligenceScheduler {
             break;
           }
           if (enriched.event.processingTier !== 'Direct Verified Wire') {
+            aiStatus = 'active';
+            aiNote = null;
             enrichedBatch.push(enriched.event);
           }
         }

@@ -482,3 +482,198 @@ test('Webhook SSRF blocks IPv6 ULA/loopback/IPv4-mapped, CGNAT & DNS rebinding; 
     db.close();
   }
 });
+
+test('External user tokens enforce strict multi-tenant isolation, never leak in profiles, and permit scoped self-service updates', async () => {
+  const ADMIN_TOKEN = 'prod-admin-secret-token-2026';
+  const prodEnv = {
+    NODE_ENV: 'production',
+    ADMIN_SWEEP_TOKEN: ADMIN_TOKEN,
+  };
+
+  await withTestServer(prodEnv, async (baseUrl) => {
+    // 1. Unauthenticated token generation is rejected
+    const unauthGen = await fetch(`${baseUrl}/api/auth/generate-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: 'user_markets' }),
+    });
+    assert.equal(unauthGen.status, 401);
+
+    // 2. Admin generates a token for user_markets
+    const genRes = await fetch(`${baseUrl}/api/auth/generate-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ADMIN_TOKEN}`,
+      },
+      body: JSON.stringify({ userId: 'user_markets' }),
+    });
+    assert.equal(genRes.status, 200);
+    const genData = await genRes.json();
+    const userToken: string = genData.userToken;
+    assert.ok(userToken.startsWith('ga-tok-') && userToken.length > 20);
+    assert.equal((genData.profile as Record<string, unknown>).userToken, undefined, 'userToken must never be echoed inside profile object');
+
+    // 3. Admin profile listing never leaks userToken
+    const adminProfilesRes = await fetch(`${baseUrl}/api/profiles`, {
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
+    });
+    assert.equal(adminProfilesRes.status, 200);
+    const adminProfilesBody = await adminProfilesRes.json();
+    for (const p of adminProfilesBody.profiles) {
+      assert.equal(p.userToken, undefined, 'GET /api/profiles must not leak userToken');
+    }
+
+    // 4. External user logs in (both token-only auto-detect and userId + token)
+    const badLogin = await fetch(`${baseUrl}/api/auth/user-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: 'user_markets', userToken: 'ga-tok-wrong' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/user-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userToken }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginBody = await loginRes.json();
+    assert.equal(loginBody.profile.id, 'user_markets');
+    assert.equal(loginBody.profile.userToken, undefined);
+
+    // 5. External user reads ONLY their own profile and briefings
+    const ownProfilesRes = await fetch(`${baseUrl}/api/profiles`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    assert.equal(ownProfilesRes.status, 200);
+    const ownProfilesData = await ownProfilesRes.json();
+    assert.equal(ownProfilesData.profiles.length, 1);
+    assert.equal(ownProfilesData.profiles[0].id, 'user_markets');
+
+    const ownBriefingsRes = await fetch(`${baseUrl}/api/briefings/user_markets`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    assert.equal(ownBriefingsRes.status, 200);
+
+    // 6. External user can update their own profile settings
+    const ownUpdateRes = await fetch(`${baseUrl}/api/profiles/user_markets`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userToken}`,
+      },
+      body: JSON.stringify({ dailyReportCap: 5 }),
+    });
+    assert.equal(ownUpdateRes.status, 200);
+    const ownUpdateData = await ownUpdateRes.json();
+    assert.equal(ownUpdateData.profile.dailyReportCap, 5);
+
+    // 7. Cross-tenant & privilege escalation attempts are blocked (401)
+    const crossRead = await fetch(`${baseUrl}/api/briefings/user_nasdaq_crude`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    assert.equal(crossRead.status, 401, 'External user must not read another user briefings');
+
+    const crossReplay = await fetch(`${baseUrl}/api/replay?userId=user_nasdaq_crude`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    assert.equal(crossReplay.status, 401, 'External user must not replay another user portfolio');
+
+    const crossWrite = await fetch(`${baseUrl}/api/profiles/user_nasdaq_crude`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userToken}`,
+      },
+      body: JSON.stringify({ dailyReportCap: 2 }),
+    });
+    assert.equal(crossWrite.status, 401, 'External user must not modify another user profile');
+
+    const adminSweepAttempt = await fetch(`${baseUrl}/api/intelligence/sweep`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userToken}`,
+      },
+      body: JSON.stringify({ priorities: [] }),
+    });
+    assert.equal(adminSweepAttempt.status, 401, 'External user must not trigger admin sweeps');
+  });
+});
+
+test('Gemini secret resolution handles placeholders, fallbacks, deprecated models, error classification, and scheduler recovery', async () => {
+  const {
+    classifyGeminiApiError,
+    getGeminiIntegrationStatus,
+    getGeminiModel,
+    resolveGeminiApiKey,
+  } = await import('./multiSourceCollector');
+  const { DeliveryNotifier } = await import('./notifier');
+  const { IntelligenceScheduler } = await import('./scheduler');
+
+  // 1. Secret resolution & placeholder stripping
+  assert.equal(resolveGeminiApiKey({}), null);
+  assert.equal(resolveGeminiApiKey({ GEMINI_API_KEY: 'MY_GEMINI_API_KEY' }), null);
+  assert.equal(resolveGeminiApiKey({ GEMINI_API_KEY: 'YOUR_GEMINI_API_KEY' }), null);
+  assert.equal(resolveGeminiApiKey({ GEMINI_API_KEY: 'CHANGE_ME' }), null);
+  assert.equal(resolveGeminiApiKey({ GEMINI_API_KEY: ' "AIzaSyExampleSecretValue123" ' }), 'AIzaSyExampleSecretValue123');
+  assert.equal(resolveGeminiApiKey({ GOOGLE_API_KEY: 'AIzaGoogleFallback456' }), 'AIzaGoogleFallback456');
+  assert.equal(resolveGeminiApiKey({ API_KEY: 'AIzaGenericFallback789' }), 'AIzaGenericFallback789');
+
+  // 2. Integration status & model resolution with deprecated-model guard (including legacy 2.5 overrides)
+  const status = getGeminiIntegrationStatus({
+    GEMINI_API_KEY: 'AIzaSyTestStatus',
+    GEMINI_MODEL: 'gemini-2.5-flash',
+    GEMINI_PRO_MODEL: 'gemini-2.5-pro',
+  });
+  assert.equal(status.configured, true);
+  assert.equal(status.keySource, 'GEMINI_API_KEY');
+  assert.equal(status.fastModel, 'gemini-4-hydrogen');
+  assert.equal(status.deepModel, 'gemini-4-hydrogen');
+  assert.equal(getGeminiModel('fast', { GEMINI_MODEL: 'gemini-2.0-flash' }), 'gemini-4-hydrogen');
+  assert.equal(getGeminiModel('fast', { GEMINI_MODEL: 'gemini-4-hydrogen' }), 'gemini-4-hydrogen');
+
+  // 3. Upstream API error classification directs users cleanly to Settings > Secrets
+  const invalidErr = classifyGeminiApiError(new Error('400 API_KEY_INVALID: API key not valid'));
+  assert.equal(invalidErr.aiStatus, 'unavailable');
+  assert.equal(invalidErr.overrideStatus, 'Degraded');
+  assert.match(invalidErr.providerError, /Settings > Secrets/);
+
+  const quotaErr = classifyGeminiApiError(new Error('429 RESOURCE_EXHAUSTED: Quota exceeded'));
+  assert.equal(quotaErr.aiStatus, 'quota-limited');
+  assert.equal(quotaErr.overrideStatus, 'Quota Limited');
+
+  const notFoundErr = classifyGeminiApiError(new Error('404 NOT_FOUND'), 'gemini-4-hydrogen');
+  assert.equal(notFoundErr.aiStatus, 'unavailable');
+  assert.match(notFoundErr.providerError, /gemini-4-hydrogen/);
+
+  // 4. Stale 'Circuit Open' / 'GEMINI_API_KEY not configured' resets cleanly once key is configured
+  const db = new GuardianAngelDatabase(':memory:');
+  const registry = createInitialSourceRegistry();
+  const geminiSeed = registry.find((s) => s.id === 'gemini-ai');
+  assert.ok(geminiSeed);
+  geminiSeed.status = 'Circuit Open';
+  geminiSeed.consecutiveFailures = 3;
+  geminiSeed.circuitOpenUntil = new Date(Date.now() + 30 * 60_000).toISOString();
+  geminiSeed.lastError = 'GEMINI_API_KEY not configured (Settings > Secrets)';
+  db.seedIfEmpty(registry);
+  db.upsertSourceHealth(geminiSeed);
+
+  try {
+    const notifier = new DeliveryNotifier(db);
+    const scheduler = new IntelligenceScheduler(db, notifier, {
+      GEMINI_API_KEY: 'AIzaSyRestoredSecret123',
+    });
+    const updatedGemini = scheduler.getSourceStatusList().find((s) => s.id === 'gemini-ai');
+    assert.ok(updatedGemini);
+    assert.equal(updatedGemini.status, 'Idle');
+    assert.equal(updatedGemini.consecutiveFailures, 0);
+    assert.equal(updatedGemini.circuitOpenUntil, null);
+    assert.equal(updatedGemini.lastError, null);
+  } finally {
+    db.close();
+  }
+});
+
+
