@@ -1,4 +1,4 @@
-import { CentralPoolEvent, IntelligenceDomain, OpportunityAlert, PersonaSector, RippleAlert, VerificationLevel } from './types';
+import { CentralPoolEvent, IntelligenceDomain, MarketRegimeSnapshot, OpportunityAlert, PersonaSector, RippleAlert, VerificationLevel } from './types';
 import { PERSONA_SECTORS } from '../config/personas';
 import { matchesWholeKeyword } from './textMatch';
 export type { OpportunityAlert, RippleAlert };
@@ -9,54 +9,57 @@ export interface RippleEdge {
   mechanism: string;
   typicalLagHours: number;
   strength: number;
+  /** Economic sign across hop: -1 = inverse/headwind on tightening shock, 1 = same-direction, 'regime_dependent' = flips by macro regime. */
+  polarity: 1 | -1 | 'regime_dependent';
+  regimeFlipNote?: string;
   conditions?: string[];
 }
 
 export const TRANSMISSION_GRAPH: RippleEdge[] = [
-  { from: 'rates', to: 'fx', mechanism: 'Interest rate differential drives FX spot, carry trades & forward points (instant electronic repricing)', typicalLagHours: 0, strength: 0.9, conditions: ['fed', 'ecb', 'boj', 'boe', 'pboc', 'sbp', 'central bank', 'yield', 'rate'] },
-  { from: 'rates', to: 'equities', mechanism: 'Discount rate repricing → equity duration multiples (minutes in index futures; earnings pass-through over quarters)', typicalLagHours: 0.25, strength: 0.82, conditions: ['rate', 'yield', 'fed', 'ecb', 'boj', 'inflation', 'cpi', 'pce', 'fomc'] },
-  { from: 'rates', to: 'credit', mechanism: 'Risk-free anchor → IG/HY spread compression or widening', typicalLagHours: 1, strength: 0.72, conditions: ['spread', 'credit', 'default', 'yield', 'bond', 'turmoil', 'hike', 'cut', 'tightening', 'easing', 'stress', 'liquidity'] },
-  { from: 'rates', to: 'commodities', mechanism: 'Real-yield cost of carry (Gold) & USD denominator', typicalLagHours: 0.5, strength: 0.65, conditions: ['gold', 'crude', 'oil', 'brent', 'wti', 'copper', 'commodity', 'commodities', 'real yield', 'inflation', 'energy'] },
-  { from: 'rates', to: 'geopolitics', mechanism: 'Fiscal debt-service space → sovereign policy constraints (slow real-economy lag)', typicalLagHours: 168, strength: 0.4, conditions: ['imf', 'sovereign default', 'debt crisis', 'sanction', 'bailout', 'fiscal crisis'] },
+  { from: 'rates', to: 'fx', mechanism: 'Interest rate differential drives FX spot, carry trades & forward points (instant electronic repricing)', typicalLagHours: 0, strength: 0.9, polarity: 1, conditions: ['fed', 'ecb', 'boj', 'boe', 'pboc', 'sbp', 'central bank', 'yield', 'rate'] },
+  { from: 'rates', to: 'equities', mechanism: 'Discount rate repricing → equity duration multiples (minutes in index futures; earnings pass-through over quarters)', typicalLagHours: 0.25, strength: 0.82, polarity: 'regime_dependent', regimeFlipNote: 'Inflation-led rate spikes compress multiples; growth-led steepening is more two-sided.', conditions: ['rate', 'yield', 'fed', 'ecb', 'boj', 'inflation', 'cpi', 'pce', 'fomc'] },
+  { from: 'rates', to: 'credit', mechanism: 'Risk-free anchor → IG/HY spread compression or widening', typicalLagHours: 1, strength: 0.72, polarity: 'regime_dependent', regimeFlipNote: 'Curve inversion + rising spreads amplify refinancing stress.', conditions: ['spread', 'credit', 'default', 'yield', 'bond', 'turmoil', 'hike', 'cut', 'tightening', 'easing', 'stress', 'liquidity'] },
+  { from: 'rates', to: 'commodities', mechanism: 'Real-yield cost of carry (Gold) & USD denominator', typicalLagHours: 0.5, strength: 0.65, polarity: -1, regimeFlipNote: 'Rising real yields pressure gold and dollar-priced commodities unless supply shocks dominate.', conditions: ['gold', 'crude', 'oil', 'brent', 'wti', 'copper', 'commodity', 'commodities', 'real yield', 'inflation', 'energy'] },
+  { from: 'rates', to: 'geopolitics', mechanism: 'Fiscal debt-service space → sovereign policy constraints (slow real-economy lag)', typicalLagHours: 168, strength: 0.4, polarity: -1, conditions: ['imf', 'sovereign default', 'debt crisis', 'sanction', 'bailout', 'fiscal crisis'] },
 
-  { from: 'fx', to: 'equities', mechanism: 'Carry-trade funding flows & multinational revenue translation', typicalLagHours: 1, strength: 0.72, conditions: ['yen', 'jpy', 'boj', 'euro', 'eur', 'dollar', 'dxy', 'yuan', 'cny', 'pkr', 'fx', 'currency'] },
-  { from: 'fx', to: 'commodities', mechanism: 'USD denominator impact on dollar-priced commodities (instant spot repricing)', typicalLagHours: 0, strength: 0.8, conditions: ['dollar', 'dxy', 'fx', 'currency', 'crude', 'oil', 'brent', 'wti', 'gold', 'copper', 'commodity', 'commodities', 'energy', 'lng'] },
-  { from: 'fx', to: 'credit', mechanism: 'EM FX depreciation → sovereign USD debt-service capacity', typicalLagHours: 6, strength: 0.78, conditions: ['em', 'emerging', 'imf', 'pakistan', 'pkr', 'sovereign', 'dollar', 'reserve'] },
-  { from: 'fx', to: 'shipping', mechanism: 'USD bunker fuel & charter freight cost conversion', typicalLagHours: 12, strength: 0.5, conditions: ['shipping', 'freight', 'tanker', 'bunker', 'maritime', 'port', 'container', 'cargo'] },
+  { from: 'fx', to: 'equities', mechanism: 'Carry-trade funding flows & multinational revenue translation', typicalLagHours: 1, strength: 0.72, polarity: 'regime_dependent', regimeFlipNote: 'USD strength tightens global financial conditions for multinationals & EM.', conditions: ['yen', 'jpy', 'boj', 'euro', 'eur', 'dollar', 'dxy', 'yuan', 'cny', 'pkr', 'fx', 'currency'] },
+  { from: 'fx', to: 'commodities', mechanism: 'USD denominator impact on dollar-priced commodities (instant spot repricing)', typicalLagHours: 0, strength: 0.8, polarity: -1, conditions: ['dollar', 'dxy', 'fx', 'currency', 'crude', 'oil', 'brent', 'wti', 'gold', 'copper', 'commodity', 'commodities', 'energy', 'lng'] },
+  { from: 'fx', to: 'credit', mechanism: 'EM FX depreciation → sovereign USD debt-service capacity', typicalLagHours: 6, strength: 0.78, polarity: -1, conditions: ['em', 'emerging', 'imf', 'pakistan', 'pkr', 'sovereign', 'dollar', 'reserve'] },
+  { from: 'fx', to: 'shipping', mechanism: 'USD bunker fuel & charter freight cost conversion', typicalLagHours: 12, strength: 0.5, polarity: -1, conditions: ['shipping', 'freight', 'tanker', 'bunker', 'maritime', 'port', 'container', 'cargo'] },
 
-  { from: 'commodities', to: 'equities', mechanism: 'Input-cost & revenue repricing for producers, semis, and industrials', typicalLagHours: 1, strength: 0.72, conditions: ['crude', 'oil', 'brent', 'wti', 'gold', 'copper', 'gas', 'lng', 'diesel', 'energy', 'metal'] },
-  { from: 'commodities', to: 'rates', mechanism: 'Headline inflation breakevens → central bank reaction function', typicalLagHours: 2, strength: 0.62, conditions: ['crude', 'oil', 'brent', 'wti', 'gas', 'lng', 'inflation', 'cpi', 'energy', 'gold', 'copper'] },
-  { from: 'commodities', to: 'fx', mechanism: 'Energy/metals terms of trade → external balance & currency', typicalLagHours: 4, strength: 0.58, conditions: ['crude', 'oil', 'brent', 'lng', 'copper', 'gold', 'opec', 'import', 'export'] },
-  { from: 'commodities', to: 'shipping', mechanism: 'Physical cargo volume, rerouting & tanker charter rates', typicalLagHours: 6, strength: 0.7, conditions: ['crude', 'oil', 'brent', 'lng', 'tanker', 'cargo', 'freight', 'shipping', 'port', 'maritime', 'strait', 'red sea', 'hormuz'] },
-  { from: 'commodities', to: 'geopolitics', mechanism: 'Resource security → strategic sovereign policy (slow real-economy lag)', typicalLagHours: 336, strength: 0.4, conditions: ['opec', 'sanction', 'embargo', 'export ban', 'strategic reserve', 'pipeline', 'strait', 'hormuz'] },
+  { from: 'commodities', to: 'equities', mechanism: 'Input-cost & revenue repricing for producers, semis, and industrials', typicalLagHours: 1, strength: 0.72, polarity: 'regime_dependent', regimeFlipNote: 'Supply shocks lift energy producers but squeeze downstream importers & margins; demand shocks hit both.', conditions: ['crude', 'oil', 'brent', 'wti', 'gold', 'copper', 'gas', 'lng', 'diesel', 'energy', 'metal'] },
+  { from: 'commodities', to: 'rates', mechanism: 'Headline inflation breakevens → central bank reaction function', typicalLagHours: 2, strength: 0.62, polarity: 1, conditions: ['crude', 'oil', 'brent', 'wti', 'gas', 'lng', 'inflation', 'cpi', 'energy', 'gold', 'copper'] },
+  { from: 'commodities', to: 'fx', mechanism: 'Energy/metals terms of trade → external balance & currency', typicalLagHours: 4, strength: 0.58, polarity: 'regime_dependent', regimeFlipNote: 'Energy spikes pressure net-importer currencies (PKR, JPY, EUR) while aiding exporters.', conditions: ['crude', 'oil', 'brent', 'lng', 'copper', 'gold', 'opec', 'import', 'export'] },
+  { from: 'commodities', to: 'shipping', mechanism: 'Physical cargo volume, rerouting & tanker charter rates', typicalLagHours: 6, strength: 0.7, polarity: 1, conditions: ['crude', 'oil', 'brent', 'lng', 'tanker', 'cargo', 'freight', 'shipping', 'port', 'maritime', 'strait', 'red sea', 'hormuz'] },
+  { from: 'commodities', to: 'geopolitics', mechanism: 'Resource security → strategic sovereign policy (slow real-economy lag)', typicalLagHours: 336, strength: 0.4, polarity: 1, conditions: ['opec', 'sanction', 'embargo', 'export ban', 'strategic reserve', 'pipeline', 'strait', 'hormuz'] },
 
-  { from: 'geopolitics', to: 'commodities', mechanism: 'Supply disruption risk premium in crude, LNG & gold (instant futures repricing)', typicalLagHours: 0, strength: 0.9, conditions: ['hormuz', 'red sea', 'iran', 'opec', 'sanction', 'tanker', 'conflict', 'strike', 'ukraine', 'russia', 'gulf', 'war'] },
-  { from: 'geopolitics', to: 'shipping', mechanism: 'Chokepoint rerouting & marine war-risk insurance repricing', typicalLagHours: 2, strength: 0.9, conditions: ['hormuz', 'bab el-mandeb', 'red sea', 'suez', 'tanker', 'shipping', 'maritime', 'navy', 'escort', 'blockade', 'seizure'] },
-  { from: 'geopolitics', to: 'equities', mechanism: 'Sanctions, export controls & defense demand (instant headline repricing)', typicalLagHours: 0.5, strength: 0.75, conditions: ['sanction', 'export control', 'entity list', 'tariff', 'taiwan', 'chip', 'semiconductor', 'defense', 'ban', 'china'] },
-  { from: 'geopolitics', to: 'fx', mechanism: 'Safe-haven bid (USD, JPY, CHF) & capital flight flows', typicalLagHours: 0.5, strength: 0.8, conditions: ['conflict', 'escalation', 'sanction', 'war', 'strike', 'shutdown', 'threat', 'nuclear', 'missile'] },
-  { from: 'geopolitics', to: 'rates', mechanism: 'Flight-to-quality sovereign bid vs fiscal defense spending impulse', typicalLagHours: 1, strength: 0.6, conditions: ['central bank', 'inflation', 'oil', 'crude', 'defense', 'fiscal', 'bond', 'yield', 'sanction', 'tariff', 'war'] },
-  { from: 'geopolitics', to: 'trade', mechanism: 'Tariffs, export restrictions & supply-chain reconfiguration', typicalLagHours: 2, strength: 0.8, conditions: ['tariff', 'trade', 'export', 'import', 'customs', 'quota', 'sanction', 'supply chain', 'semiconductor', 'chip', 'wto'] },
+  { from: 'geopolitics', to: 'commodities', mechanism: 'Supply disruption risk premium in crude, LNG & gold (instant futures repricing)', typicalLagHours: 0, strength: 0.9, polarity: 1, conditions: ['hormuz', 'red sea', 'iran', 'opec', 'sanction', 'tanker', 'conflict', 'strike', 'ukraine', 'russia', 'gulf', 'war'] },
+  { from: 'geopolitics', to: 'shipping', mechanism: 'Chokepoint rerouting & marine war-risk insurance repricing', typicalLagHours: 2, strength: 0.9, polarity: -1, conditions: ['hormuz', 'bab el-mandeb', 'red sea', 'suez', 'tanker', 'shipping', 'maritime', 'navy', 'escort', 'blockade', 'seizure'] },
+  { from: 'geopolitics', to: 'equities', mechanism: 'Sanctions, export controls & defense demand (instant headline repricing)', typicalLagHours: 0.5, strength: 0.75, polarity: -1, conditions: ['sanction', 'export control', 'entity list', 'tariff', 'taiwan', 'chip', 'semiconductor', 'defense', 'ban', 'china'] },
+  { from: 'geopolitics', to: 'fx', mechanism: 'Safe-haven bid (USD, JPY, CHF) & capital flight flows', typicalLagHours: 0.5, strength: 0.8, polarity: -1, conditions: ['conflict', 'escalation', 'sanction', 'war', 'strike', 'shutdown', 'threat', 'nuclear', 'missile'] },
+  { from: 'geopolitics', to: 'rates', mechanism: 'Flight-to-quality sovereign bid vs fiscal defense spending impulse', typicalLagHours: 1, strength: 0.6, polarity: 'regime_dependent', regimeFlipNote: 'Oil-driven geopolitical shocks can push yields higher on inflation rather than lower on safe-haven bids.', conditions: ['central bank', 'inflation', 'oil', 'crude', 'defense', 'fiscal', 'bond', 'yield', 'sanction', 'tariff', 'war'] },
+  { from: 'geopolitics', to: 'trade', mechanism: 'Tariffs, export restrictions & supply-chain reconfiguration', typicalLagHours: 2, strength: 0.8, polarity: -1, conditions: ['tariff', 'trade', 'export', 'import', 'customs', 'quota', 'sanction', 'supply chain', 'semiconductor', 'chip', 'wto'] },
 
-  { from: 'trade', to: 'equities', mechanism: 'Tariff margin impact & export-control revenue repricing (immediate equity reaction)', typicalLagHours: 0.5, strength: 0.78, conditions: ['tariff', 'export', 'import', 'revenue', 'margin', 'chip', 'semiconductor', 'auto', 'retail', 'tech', 'supply chain'] },
-  { from: 'trade', to: 'shipping', mechanism: 'Front-loading shipments, route shifts & port throughput changes', typicalLagHours: 24, strength: 0.6, conditions: ['shipping', 'port', 'freight', 'container', 'cargo', 'maritime', 'customs', 'tariff', 'reroute'] },
-  { from: 'trade', to: 'geopolitics', mechanism: 'Bilateral retaliation & diplomatic friction cycles', typicalLagHours: 72, strength: 0.5, conditions: ['retaliation', 'diplomatic', 'sanction', 'tariff', 'treaty', 'summit', 'trade war', 'ban'] },
+  { from: 'trade', to: 'equities', mechanism: 'Tariff margin impact & export-control revenue repricing (immediate equity reaction)', typicalLagHours: 0.5, strength: 0.78, polarity: -1, conditions: ['tariff', 'export', 'import', 'revenue', 'margin', 'chip', 'semiconductor', 'auto', 'retail', 'tech', 'supply chain'] },
+  { from: 'trade', to: 'shipping', mechanism: 'Front-loading shipments, route shifts & port throughput changes', typicalLagHours: 24, strength: 0.6, polarity: -1, conditions: ['shipping', 'port', 'freight', 'container', 'cargo', 'maritime', 'customs', 'tariff', 'reroute'] },
+  { from: 'trade', to: 'geopolitics', mechanism: 'Bilateral retaliation & diplomatic friction cycles', typicalLagHours: 72, strength: 0.5, polarity: -1, conditions: ['retaliation', 'diplomatic', 'sanction', 'tariff', 'treaty', 'summit', 'trade war', 'ban'] },
 
-  { from: 'shipping', to: 'commodities', mechanism: 'Freight & war-risk insurance → landed commodity cost (physical lag)', typicalLagHours: 24, strength: 0.55, conditions: ['crude', 'oil', 'lng', 'gas', 'grain', 'cargo', 'tanker', 'freight', 'bunker', 'fuel'] },
-  { from: 'shipping', to: 'equities', mechanism: 'Inventory lead-times & working capital margin pressure', typicalLagHours: 48, strength: 0.45, conditions: ['inventory', 'supply chain', 'container', 'freight', 'retail', 'auto', 'margin', 'port', 'delay'] },
+  { from: 'shipping', to: 'commodities', mechanism: 'Freight & war-risk insurance → landed commodity cost (physical lag)', typicalLagHours: 24, strength: 0.55, polarity: 1, conditions: ['crude', 'oil', 'lng', 'gas', 'grain', 'cargo', 'tanker', 'freight', 'bunker', 'fuel'] },
+  { from: 'shipping', to: 'equities', mechanism: 'Inventory lead-times & working capital margin pressure', typicalLagHours: 48, strength: 0.45, polarity: -1, conditions: ['inventory', 'supply chain', 'container', 'freight', 'retail', 'auto', 'margin', 'port', 'delay'] },
 
-  { from: 'regulatory', to: 'equities', mechanism: 'Capital rules, antitrust remedies & licensing → ROE/multiple repricing', typicalLagHours: 1, strength: 0.65, conditions: ['bank', 'basel', 'doj', 'ftc', 'antitrust', 'sec', 'crypto', 'fdic', 'regulator', 'fine'] },
-  { from: 'regulatory', to: 'credit', mechanism: 'Risk-weight changes → corporate/bank issuance economics', typicalLagHours: 24, strength: 0.68, conditions: ['bank', 'credit', 'bond', 'basel', 'capital', 'fdic', 'lending', 'debt', 'issuance', 'loan'] },
-  { from: 'regulatory', to: 'crypto', mechanism: 'Custody, stablecoin & spot ETF perimeter definition', typicalLagHours: 0.5, strength: 0.82, conditions: ['crypto', 'bitcoin', 'btc', 'eth', 'stablecoin', 'etf', 'sec', 'cftc', 'custody', 'exchange', 'token', 'digital asset'] },
+  { from: 'regulatory', to: 'equities', mechanism: 'Capital rules, antitrust remedies & licensing → ROE/multiple repricing', typicalLagHours: 1, strength: 0.65, polarity: 'regime_dependent', conditions: ['bank', 'basel', 'doj', 'ftc', 'antitrust', 'sec', 'crypto', 'fdic', 'regulator', 'fine'] },
+  { from: 'regulatory', to: 'credit', mechanism: 'Risk-weight changes → corporate/bank issuance economics', typicalLagHours: 24, strength: 0.68, polarity: -1, conditions: ['bank', 'credit', 'bond', 'basel', 'capital', 'fdic', 'lending', 'debt', 'issuance', 'loan'] },
+  { from: 'regulatory', to: 'crypto', mechanism: 'Custody, stablecoin & spot ETF perimeter definition', typicalLagHours: 0.5, strength: 0.82, polarity: 'regime_dependent', conditions: ['crypto', 'bitcoin', 'btc', 'eth', 'stablecoin', 'etf', 'sec', 'cftc', 'custody', 'exchange', 'token', 'digital asset'] },
 
-  { from: 'crypto', to: 'equities', mechanism: 'High-beta retail & liquidity sentiment proxy', typicalLagHours: 1, strength: 0.55, conditions: ['etf', 'outflow', 'inflow', 'liquidation', 'coinbase', 'binance', 'exchange', 'selloff', 'depeg', 'bankruptcy', 'insolvency', 'custody', 'sec', 'hack', 'exploit'] },
-  { from: 'crypto', to: 'fx', mechanism: 'Stablecoin reserve flows → short-end Treasury / USD demand', typicalLagHours: 24, strength: 0.3, conditions: ['stablecoin', 'usdt', 'usdc', 'tether', 'circle', 'depeg', 'treasury reserve', 'reserve'] },
+  { from: 'crypto', to: 'equities', mechanism: 'High-beta retail & liquidity sentiment proxy', typicalLagHours: 1, strength: 0.55, polarity: 'regime_dependent', regimeFlipNote: 'Correlates tightly with Nasdaq/tech in risk-off volatility regimes; decouples in low-vol ranges.', conditions: ['etf', 'outflow', 'inflow', 'liquidation', 'coinbase', 'binance', 'exchange', 'selloff', 'depeg', 'bankruptcy', 'insolvency', 'custody', 'sec', 'hack', 'exploit'] },
+  { from: 'crypto', to: 'fx', mechanism: 'Stablecoin reserve flows → short-end Treasury / USD demand', typicalLagHours: 24, strength: 0.3, polarity: 1, conditions: ['stablecoin', 'usdt', 'usdc', 'tether', 'circle', 'depeg', 'treasury reserve', 'reserve'] },
 
-  { from: 'equities', to: 'credit', mechanism: 'Equity drawdown & volatility surge → corporate credit spread widening', typicalLagHours: 2, strength: 0.65, conditions: ['credit', 'spread', 'default', 'drawdown', 'volatility', 'vix', 'selloff', 'liquidation', 'margin', 'bank', 'banking', 'downgrade', 'recession', 'liquidity', 'funding', 'turmoil', 'stress', 'crash', 'crisis', 'collapse', 'bankruptcy'] },
-  { from: 'equities', to: 'fx', mechanism: 'Cross-border equity flows & risk-off rebalancing → safe-haven FX demand', typicalLagHours: 1, strength: 0.58, conditions: ['equity', 'equities', 'stock', 'stocks', 'nasdaq', 's&p', 'selloff', 'rally', 'drawdown', 'volatility', 'vix', 'risk-off', 'crash', 'rebalancing', 'earnings'] },
-  { from: 'equities', to: 'rates', mechanism: 'Sharp equity repricing → flight-to-quality sovereign yield bid', typicalLagHours: 1, strength: 0.55, conditions: ['equity', 'equities', 'stock', 'stocks', 'nasdaq', 's&p', 'selloff', 'drawdown', 'volatility', 'vix', 'risk-off', 'crash'] },
+  { from: 'equities', to: 'credit', mechanism: 'Equity drawdown & volatility surge → corporate credit spread widening', typicalLagHours: 2, strength: 0.65, polarity: -1, conditions: ['credit', 'spread', 'default', 'drawdown', 'volatility', 'vix', 'selloff', 'liquidation', 'margin', 'bank', 'banking', 'downgrade', 'recession', 'liquidity', 'funding', 'turmoil', 'stress', 'crash', 'crisis', 'collapse', 'bankruptcy'] },
+  { from: 'equities', to: 'fx', mechanism: 'Cross-border equity flows & risk-off rebalancing → safe-haven FX demand', typicalLagHours: 1, strength: 0.58, polarity: -1, conditions: ['equity', 'equities', 'stock', 'stocks', 'nasdaq', 's&p', 'selloff', 'rally', 'drawdown', 'volatility', 'vix', 'risk-off', 'crash', 'rebalancing', 'earnings'] },
+  { from: 'equities', to: 'rates', mechanism: 'Sharp equity repricing → flight-to-quality sovereign yield bid', typicalLagHours: 1, strength: 0.55, polarity: -1, conditions: ['equity', 'equities', 'stock', 'stocks', 'nasdaq', 's&p', 'selloff', 'drawdown', 'volatility', 'vix', 'risk-off', 'crash'] },
 
-  { from: 'credit', to: 'equities', mechanism: 'Credit spread widening → corporate funding cost & bank loss provisions', typicalLagHours: 2, strength: 0.58, conditions: ['credit', 'spread', 'default', 'bank', 'bond', 'funding', 'insolvency', 'downgrade', 'debt', 'loan'] },
-  { from: 'credit', to: 'rates', mechanism: 'Credit stress → flight-to-quality & central bank liquidity expectations', typicalLagHours: 1, strength: 0.65, conditions: ['credit', 'spread', 'default', 'liquidity', 'central bank', 'fed', 'ecb', 'sbp', 'treasury', 'yield', 'stress'] },
+  { from: 'credit', to: 'equities', mechanism: 'Credit spread widening → corporate funding cost & bank loss provisions', typicalLagHours: 2, strength: 0.58, polarity: -1, conditions: ['credit', 'spread', 'default', 'bank', 'bond', 'funding', 'insolvency', 'downgrade', 'debt', 'loan'] },
+  { from: 'credit', to: 'rates', mechanism: 'Credit stress → flight-to-quality & central bank liquidity expectations', typicalLagHours: 1, strength: 0.65, polarity: -1, conditions: ['credit', 'spread', 'default', 'liquidity', 'central bank', 'fed', 'ecb', 'sbp', 'treasury', 'yield', 'stress'] },
 ];
 
 export function inferDomainFromEvent(event: CentralPoolEvent): string {
@@ -118,10 +121,83 @@ function sectorMatchesGraphNode(sector: PersonaSector, graphNode: string): boole
   );
 }
 
+function resolveRegimeEdgeSign(
+  edge: RippleEdge,
+  sector: PersonaSector,
+  alertType: 'risk' | 'opportunity',
+  marketRegime?: MarketRegimeSnapshot | null
+): { signedImpact: 'headwind' | 'tailwind' | 'two_sided'; regimeContextNote?: string } {
+  const active = new Set(marketRegime?.active_regimes ?? (marketRegime ? [marketRegime.regime_tag] : []));
+  const sectorId = sector.id.toLowerCase();
+  const isImporterSector = /pk_|logistics|airline|consumer/.test(sectorId);
+  const isEnergyProducerSector = /energy|oil|crude/.test(sectorId) && !isImporterSector;
+  const isBankSector = /bank|credit|financ/.test(sectorId);
+  const isTechSector = /tech|semi|ai|growth|nasdaq/.test(sectorId);
+
+  if (edge.polarity === 'regime_dependent') {
+    if (edge.from === 'rates' && edge.to === 'equities') {
+      if (isTechSector && (active.has('RATES_REPRICING') || (marketRegime?.breakeven_10y ?? 0) >= 2.45)) {
+        return {
+          signedImpact: alertType === 'opportunity' ? 'tailwind' : 'headwind',
+          regimeContextNote: 'Inflation-led rates regime amplifies duration multiple compression for tech/semis.',
+        };
+      }
+      if (isBankSector && active.has('CURVE_INVERSION') && active.has('CREDIT_SPREAD_WIDENING')) {
+        return {
+          signedImpact: 'headwind',
+          regimeContextNote: 'Inverted curve + widening credit spreads pressure bank NIM and credit provisions.',
+        };
+      }
+      return {
+        signedImpact: 'two_sided',
+        regimeContextNote: edge.regimeFlipNote,
+      };
+    }
+    if (edge.from === 'commodities' && (edge.to === 'equities' || edge.to === 'fx')) {
+      if (isImporterSector) {
+        return {
+          signedImpact: alertType === 'opportunity' ? 'tailwind' : 'headwind',
+          regimeContextNote: 'Net energy importer sensitivity: higher crude/freight squeezes margins and external balance.',
+        };
+      }
+      if (isEnergyProducerSector) {
+        return {
+          signedImpact: alertType === 'risk' ? 'tailwind' : 'two_sided',
+          regimeContextNote: 'Supply-driven commodity tightness supports upstream producers unless demand-destruction dominates.',
+        };
+      }
+      return { signedImpact: 'two_sided', regimeContextNote: edge.regimeFlipNote };
+    }
+    if (edge.from === 'crypto' && edge.to === 'equities' && (active.has('VOLATILITY_SPIKE') || active.has('NASDAQ_STEEP_DRAWDOWN_7D'))) {
+      return {
+        signedImpact: alertType === 'opportunity' ? 'tailwind' : 'headwind',
+        regimeContextNote: 'High-volatility risk-off regime raises crypto-to-Nasdaq beta correlation.',
+      };
+    }
+    return {
+      signedImpact: 'two_sided',
+      regimeContextNote: edge.regimeFlipNote,
+    };
+  }
+
+  // Deterministic signed edge
+  if (alertType === 'opportunity') {
+    return {
+      signedImpact: edge.polarity === -1 ? 'tailwind' : 'tailwind',
+      regimeContextNote: edge.regimeFlipNote,
+    };
+  }
+  return {
+    signedImpact: edge.polarity === -1 ? 'headwind' : 'two_sided',
+    regimeContextNote: edge.regimeFlipNote,
+  };
+}
+
 export function analyzeRipples(
   event: CentralPoolEvent,
   userSectors: PersonaSector[],
-  maxDepth: 1 | 2 | 3 | 4 | 5 = 3
+  maxDepth: 1 | 2 | 3 | 4 | 5 = 3,
+  marketRegime?: MarketRegimeSnapshot | null
 ): RippleAlert[] {
   const eventDomain = inferDomainFromEvent(event);
   const alerts: RippleAlert[] = [];
@@ -172,6 +248,7 @@ export function analyzeRipples(
 
       if (matchedSector && nextDepth >= 2) {
         const alertType = classifyAlertType(event, edge, matchedSector);
+        const signed = resolveRegimeEdgeSign(edge, matchedSector, alertType, marketRegime);
         alerts.push({
           degree: nextDepth,
           path: nextPath,
@@ -180,6 +257,8 @@ export function analyzeRipples(
           estimatedLagHours: nextLag,
           confidence: nextConfidence,
           alertType,
+          signedImpact: signed.signedImpact,
+          ...(signed.regimeContextNote ? { regimeContextNote: signed.regimeContextNote } : {}),
         });
       }
 

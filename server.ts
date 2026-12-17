@@ -9,6 +9,7 @@ import { GuardianAngelDatabase } from './src/server/db';
 import { createInitialSourceRegistry } from './src/server/multiSourceCollector';
 import { DeliveryNotifier } from './src/server/notifier';
 import { IntelligenceScheduler } from './src/server/scheduler';
+import { isAutoLlmSynthesisEnabled } from './src/server/bedrockProvider';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -119,9 +120,11 @@ async function startServer() {
     scheduler.start();
     // Non-blocking startup hydration of live cross-asset market context + 28 allowlisted RSS feeds
     setTimeout(() => {
-      scheduler.executeSweep({ trigger: 'automatic', includeGemini: false }).catch(() => {
-        // Non-fatal on startup; provider health and circuit breakers persist cleanly in SQLite
-      });
+      scheduler
+        .executeSweep({ trigger: 'automatic', includeGemini: isAutoLlmSynthesisEnabled() })
+        .catch(() => {
+          // Non-fatal on startup; provider health and circuit breakers persist cleanly in SQLite
+        });
     }, 1000);
   });
 }

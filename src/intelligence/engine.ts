@@ -465,6 +465,11 @@ export function deriveMarketRegimeSnapshot(
   const liveUs10y = findEq('US10Y');
   const liveDxy = findEq('DXY');
   const liveVix = findEq('VIX');
+  const liveCurve2s10s = findEq('US2S10S');
+  const liveBreakeven10y = findEq('BREAKEVEN10Y');
+  const liveHyOas = findEq('HY_OAS');
+  const liveIgOas = findEq('IG_OAS');
+  const liveHyg = findEq('HYG');
   const liveBrent = findCmd('BRENT');
   const liveWti = findCmd('WTI');
 
@@ -500,12 +505,47 @@ export function deriveMarketRegimeSnapshot(
     overrides?.us10y_change_bps !== undefined
       ? overrides.us10y_change_bps
       : (existing?.us10y_change_bps ?? liveUs10y?.changeBps ?? null);
+  // FRED T10Y2Y / BAMLH0A0HYM2 / BAMLC0A0CM report percentage points (0.25 = +25 bps, 4.50 = 450 bps)
+  const curve_2s10s_bps =
+    overrides?.curve_2s10s_bps !== undefined
+      ? overrides.curve_2s10s_bps
+      : (existing?.curve_2s10s_bps ??
+        (typeof liveCurve2s10s?.priceUsd === 'number' ? Number((liveCurve2s10s.priceUsd * 100).toFixed(1)) : null));
+  const breakeven_10y =
+    overrides?.breakeven_10y !== undefined
+      ? overrides.breakeven_10y
+      : (existing?.breakeven_10y ?? liveBreakeven10y?.priceUsd ?? null);
+  const hy_oas_bps =
+    overrides?.hy_oas_bps !== undefined
+      ? overrides.hy_oas_bps
+      : (existing?.hy_oas_bps ??
+        (typeof liveHyOas?.priceUsd === 'number' ? Number((liveHyOas.priceUsd * 100).toFixed(0)) : null));
+  const ig_oas_bps =
+    overrides?.ig_oas_bps !== undefined
+      ? overrides.ig_oas_bps
+      : (existing?.ig_oas_bps ??
+        (typeof liveIgOas?.priceUsd === 'number' ? Number((liveIgOas.priceUsd * 100).toFixed(0)) : null));
   const dxy =
     overrides?.dxy !== undefined ? overrides.dxy : (existing?.dxy ?? liveDxy?.priceUsd ?? null);
   const vix =
     overrides?.vix !== undefined ? overrides.vix : (existing?.vix ?? liveVix?.priceUsd ?? null);
 
-  // Capture ALL simultaneous regimes (so e.g. CRUDE_SUPPLY_SHOCK + VOLATILITY_SPIKE + RATES_REPRICING are never masked)
+  let credit_stress_signal: MarketRegimeSnapshot['credit_stress_signal'] =
+    overrides?.credit_stress_signal ?? existing?.credit_stress_signal ?? 'normal';
+  if (overrides?.credit_stress_signal === undefined && existing?.credit_stress_signal === undefined) {
+    const hyWideningStress =
+      (typeof hy_oas_bps === 'number' && hy_oas_bps >= 450) ||
+      (typeof liveHyOas?.changeBps === 'number' && liveHyOas.changeBps >= 25) ||
+      (typeof liveHyg?.change24hPct === 'number' && liveHyg.change24hPct <= -1.2);
+    const hyElevated =
+      (typeof hy_oas_bps === 'number' && hy_oas_bps >= 375) ||
+      (typeof ig_oas_bps === 'number' && ig_oas_bps >= 130) ||
+      (typeof liveHyOas?.changeBps === 'number' && liveHyOas.changeBps >= 12) ||
+      (typeof liveHyg?.change24hPct === 'number' && liveHyg.change24hPct <= -0.7);
+    credit_stress_signal = hyWideningStress ? 'stress' : hyElevated ? 'elevated' : 'normal';
+  }
+
+  // Capture ALL simultaneous regimes (including curve inversion & credit spread widening)
   const detectedRegimes: MarketRegimeTag[] = [];
   if (typeof nasdaq_7d_pct === 'number' && nasdaq_7d_pct <= -4) {
     detectedRegimes.push('NASDAQ_STEEP_DRAWDOWN_7D');
@@ -521,7 +561,16 @@ export function deriveMarketRegimeSnapshot(
   if (typeof vix === 'number' && vix >= 25) {
     detectedRegimes.push('VOLATILITY_SPIKE');
   }
-  if (typeof us10y_yield === 'number' && us10y_yield >= 4.5) {
+  if (credit_stress_signal === 'stress') {
+    detectedRegimes.push('CREDIT_SPREAD_WIDENING');
+  }
+  if (typeof curve_2s10s_bps === 'number' && curve_2s10s_bps <= -15) {
+    detectedRegimes.push('CURVE_INVERSION');
+  }
+  if (
+    (typeof us10y_yield === 'number' && us10y_yield >= 4.5) ||
+    (typeof us10y_change_bps === 'number' && Math.abs(us10y_change_bps) >= 12)
+  ) {
     detectedRegimes.push('RATES_REPRICING');
   }
   if (typeof nasdaq_7d_pct === 'number' && nasdaq_7d_pct >= 4) {
@@ -555,6 +604,11 @@ export function deriveMarketRegimeSnapshot(
     wti_7d_pct,
     us10y_yield,
     us10y_change_bps,
+    curve_2s10s_bps,
+    breakeven_10y,
+    hy_oas_bps,
+    ig_oas_bps,
+    credit_stress_signal,
     dxy,
     vix,
     regime_tag,
@@ -4554,7 +4608,7 @@ export function evaluateDistributionPolicy(
       briefing.event.opportunityAlerts.forEach(addOpportunity);
     }
     if (profileSectors.length > 0) {
-      analyzeRipples(briefing.event, profileSectors, 3).forEach((a) => addRipple(a, briefing.event));
+      analyzeRipples(briefing.event, profileSectors, 3, marketRegime).forEach((a) => addRipple(a, briefing.event));
       detectOpportunities(briefing.event, profileSectors).forEach(addOpportunity);
     }
   }
@@ -4568,7 +4622,7 @@ export function evaluateDistributionPolicy(
       event.opportunityAlerts.forEach(addOpportunity);
     }
     if (profileSectors.length > 0 && event.globalSignificance >= 65) {
-      analyzeRipples(event, profileSectors, 3).forEach((a) => addRipple(a, event));
+      analyzeRipples(event, profileSectors, 3, marketRegime).forEach((a) => addRipple(a, event));
       detectOpportunities(event, profileSectors).forEach(addOpportunity);
     }
   }

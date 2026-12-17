@@ -127,7 +127,8 @@ function reconstructMarketContextAt(
         name: key,
         priceUsd: p[key],
         change24hPct: isYield ? null : pct(p[key], p1[key]),
-        change3dPct: isYield ? bps(p1[key], p4[key]) : pct(p1[key], p4[key]),
+        change3dPct: isYield ? null : pct(p1[key], p4[key]),
+        change3dBps: isYield ? bps(p1[key], p4[key]) : null,
         change7dPct: isYield ? bps(p[key], p7[key]) : pct(p[key], p7[key]),
         changeBps: isYield ? bps(p[key], p1[key]) : null,
         isStaleQuote: false,
@@ -304,6 +305,21 @@ export function runPointInTimeReplay(params: {
       corroborationScore: asOfCorroborationScore,
       deduplicatedCount: asOfDedupCount,
     });
+  }
+
+  // Strip any connectedEventIds / economicLinks referencing future (post-asOf) events
+  const visibleIdSet = new Set(visibleEvents.map((e) => e.id));
+  for (let i = 0; i < visibleEvents.length; i += 1) {
+    const ve = visibleEvents[i];
+    const filteredConnected = (ve.connectedEventIds ?? []).filter((id) => visibleIdSet.has(id));
+    const filteredLinks = ve.economicLinks?.filter(
+      (lnk) => visibleIdSet.has(lnk.sourceEventId) && visibleIdSet.has(lnk.targetEventId)
+    );
+    visibleEvents[i] = {
+      ...ve,
+      connectedEventIds: filteredConnected,
+      economicLinks: filteredLinks,
+    };
   }
 
   const eligibleSnapsAsc: HistoricalSnapshotRow[] = [];

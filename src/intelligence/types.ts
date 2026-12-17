@@ -104,6 +104,8 @@ export type MarketRegimeTag =
   | 'CRUDE_SUPPLY_SHOCK'
   | 'RATES_REPRICING'
   | 'VOLATILITY_SPIKE'
+  | 'CREDIT_SPREAD_WIDENING'
+  | 'CURVE_INVERSION'
   | 'NEUTRAL_RANGE';
 
 export interface MarketRegimeSnapshot {
@@ -115,6 +117,11 @@ export interface MarketRegimeSnapshot {
   wti_7d_pct?: number | null;
   us10y_yield: number | null;
   us10y_change_bps?: number | null;
+  curve_2s10s_bps?: number | null;
+  breakeven_10y?: number | null;
+  hy_oas_bps?: number | null;
+  ig_oas_bps?: number | null;
+  credit_stress_signal?: 'normal' | 'elevated' | 'stress';
   dxy: number | null;
   vix: number | null;
   regime_tag: MarketRegimeTag;
@@ -150,6 +157,8 @@ export interface EquityQuote {
   change7dPct?: number | null;
   /** Fixed-income yield delta in basis points (e.g., -7 = -7 bps). Used instead of misleading relative % for yields. */
   changeBps?: number | null;
+  /** Fixed-income 3-session pre-event yield drift in basis points (distinct from relative %). */
+  change3dBps?: number | null;
   /** True when the upstream series lags by >1 business day (e.g. FRED daily close CSV). */
   isStaleQuote?: boolean;
   observationDate?: string;
@@ -232,12 +241,21 @@ export interface SchedulerState {
   lastSummary: SchedulerRunSummary | null;
 }
 
+export type StakeExposureRole =
+  | 'long_asset'
+  | 'short_asset'
+  | 'net_importer'
+  | 'net_exporter'
+  | 'rate_receiver'
+  | 'rate_borrower';
+
 export interface StakeExposureSpec {
   tickers?: string[];
   benchmarks?: string[];
   channels?: string[];
   geography?: string[];
   horizon?: 'intraday' | 'swing' | 'multi_quarter';
+  exposureRole?: StakeExposureRole;
 }
 
 export interface UserPriority {
@@ -456,6 +474,26 @@ export interface ReportSections {
   directWireFallback?: DirectVerifiedWireFallback;
 }
 
+export type EconomicLinkType =
+  | 'policy_response'
+  | 'macro_to_fx_rates_transmission'
+  | 'commodity_to_downstream_pass_through'
+  | 'shared_benchmark_shock'
+  | 'cited_follow_on';
+
+export interface EconomicEventLink {
+  sourceEventId: string;
+  sourceAccessionCode: string;
+  targetEventId: string;
+  targetAccessionCode: string;
+  linkType: EconomicLinkType;
+  transmissionPath: string;
+  bridgeTerms: string[];
+  lagHours: number;
+  confidence: number; // 0..1
+  rationale: string;
+}
+
 export interface CentralPoolEvent {
   id: string;
   accessionCode: string;
@@ -480,6 +518,7 @@ export interface CentralPoolEvent {
   catalysts?: CatalystAtom[];
   sections: ReportSections;
   connectedEventIds: string[];
+  economicLinks?: EconomicEventLink[];
   updates: MaterialUpdate[];
   origin: 'archive' | 'live-sweep';
   processingTier?: ProcessingTier;
@@ -805,6 +844,8 @@ export interface RippleAlert {
   estimatedLagHours: number;
   confidence: number;
   alertType: 'risk' | 'opportunity';
+  signedImpact?: 'headwind' | 'tailwind' | 'two_sided';
+  regimeContextNote?: string;
   sourceEventId?: string;
   sourceAccession?: string;
 }

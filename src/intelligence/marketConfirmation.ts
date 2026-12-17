@@ -1,4 +1,9 @@
 import { CentralPoolEvent, MarketContextSnapshot } from './types';
+import {
+  EconomicSurpriseExtraction,
+  matchScheduledCatalyst,
+  ReleasePhase,
+} from '../config/macroCalendar';
 
 export type MarketConfirmationStatus =
   | 'CONFIRMED'
@@ -26,6 +31,8 @@ export interface ObservedBenchmarkQuote {
   change7dPct: number | null;
   /** Fixed-income yield change in basis points (e.g., -7 = -7 bps). */
   changeBps: number | null;
+  /** Fixed-income 3-session yield drift in basis points (distinct from relative %). */
+  change3dBps?: number | null;
   /** Normalized 1-day move magnitude in asset-specific sigma units (`|move| / typical1dSigma`). */
   zScore1d: number | null;
   isYield: boolean;
@@ -38,6 +45,8 @@ export interface MarketConfirmationResult {
   expectedTone: 'tightening_or_risk_off' | 'easing_or_risk_on' | 'supply_tight' | 'mixed_or_neutral';
   anticipationFlag: AnticipationFlag;
   surpriseContext: SurpriseContext;
+  releasePhase?: ReleasePhase;
+  economicSurprise?: EconomicSurpriseExtraction | null;
   observedBenchmarks: ObservedBenchmarkQuote[];
   maxAbsMovePct: number | null;
   maxZScore1d: number | null;
@@ -59,28 +68,42 @@ export const ASSET_TYPICAL_1D_SIGMA: Record<string, number> = {
   USDINR: 0.25,
   USDPKR: 0.3,
   DXY: 0.4,
-  // Fixed income yields — BASIS POINTS (bps) per day
+  // Fixed income yields & credit/curve spreads — BASIS POINTS (bps) per day
   US10Y: 7.0,
   REAL10Y: 6.5,
-  // US Equity indices & single stocks — % per day
+  US2S10S: 6.0,
+  BREAKEVEN10Y: 4.0,
+  HY_OAS: 12.0,
+  IG_OAS: 4.0,
+  // US Equity indices, credit ETFs & single stocks — % per day
   SPX: 0.9,
   NDX: 1.2,
   MSFT: 1.4,
   JPM: 1.45,
   NVDA: 2.85,
+  HYG: 0.55,
+  LQD: 0.6,
   VIX: 6.5,
   // Commodities — % per day
   XAU: 0.95,
   COPPER: 1.35,
   BRENT: 1.95,
   WTI: 2.05,
+  NATGAS: 4.5,
   // Digital assets — % per day
   BTC: 3.2,
   ETH: 3.8,
   SOL: 5.0,
 };
 
-const YIELD_SYMBOLS = new Set(['US10Y', 'REAL10Y']);
+const YIELD_SYMBOLS = new Set([
+  'US10Y',
+  'REAL10Y',
+  'US2S10S',
+  'BREAKEVEN10Y',
+  'HY_OAS',
+  'IG_OAS',
+]);
 
 /** Strict word-boundary matcher preventing substring hazards like `'bank'.includes('ban')`. */
 export function hasWordPhrase(text: string, phrase: string): boolean {
@@ -111,6 +134,10 @@ function lookupQuotes(
       typeof eq.changeBps === 'number' && Number.isFinite(eq.changeBps)
         ? eq.changeBps
         : null;
+    const change3dBps =
+      typeof eq.change3dBps === 'number' && Number.isFinite(eq.change3dBps)
+        ? eq.change3dBps
+        : null;
     const changePct = isYield ? null : eq.change24hPct;
     const zScore1d = isYield
       ? changeBps !== null
@@ -127,6 +154,7 @@ function lookupQuotes(
       change3dPct: eq.change3dPct ?? null,
       change7dPct: eq.change7dPct ?? null,
       changeBps,
+      change3dBps,
       zScore1d,
       isYield,
       isStaleQuote: Boolean(eq.isStaleQuote),
@@ -145,6 +173,7 @@ function lookupQuotes(
       change3dPct: cmd.change3dPct ?? null,
       change7dPct: cmd.change7dPct ?? null,
       changeBps: null,
+      change3dBps: null,
       zScore1d: cmd.change24hPct !== null ? computeAssetSigma(sym, cmd.change24hPct) : null,
       isYield: false,
       isStaleQuote: false,
@@ -164,6 +193,7 @@ function lookupQuotes(
       change3dPct: fx.change3dPct ?? null,
       change7dPct: fx.change7dPct ?? null,
       changeBps: null,
+      change3dBps: null,
       zScore1d: ch1d !== null ? computeAssetSigma(sym, ch1d) : null,
       isYield: false,
       isStaleQuote: Boolean(fx.isStaleQuote),
@@ -182,6 +212,7 @@ function lookupQuotes(
       change3dPct: null,
       change7dPct: null,
       changeBps: null,
+      change3dBps: null,
       zScore1d: coin.change24hPct !== null ? computeAssetSigma(sym, coin.change24hPct) : null,
       isYield: false,
       isStaleQuote: false,
@@ -221,7 +252,13 @@ function inferHeadlineTone(text: string): MarketConfirmationResult['expectedTone
   return 'mixed_or_neutral';
 }
 
-function inferSurpriseContext(text: string): SurpriseContext {
+function inferSurpriseContext(
+  text: string,
+  economicSurprise?: EconomicSurpriseExtraction | null
+): SurpriseContext {
+  if (economicSurprise && economicSurprise.direction !== 'unknown') {
+    return economicSurprise.direction;
+  }
   if (/\b(in line with|as expected|matched forecasts?|widely anticipated|already expected|telegraphed)\b/i.test(text)) {
     return 'inline_expected';
   }
@@ -238,7 +275,7 @@ function inferSurpriseContext(text: string): SurpriseContext {
  * Selects ONLY primary direct instruments for this specific headline to prevent cross-asset
  * attribution leakage (e.g., an unrelated NVDA or VIX drop falsely confirming a Pakistan or Copper article).
  */
-function selectPrimaryDirectSymbols(event: CentralPoolEvent): string[] {
+export function selectPrimaryDirectSymbols(event: CentralPoolEvent): string[] {
   const lower = `${event.headline} ${(event.keywords ?? []).join(' ')}`.toLowerCase();
   const syms: string[] = [];
   const add = (s: string) => {
@@ -249,9 +286,26 @@ function selectPrimaryDirectSymbols(event: CentralPoolEvent): string[] {
   if (/\b(microsoft|msft)\b/.test(lower)) add('MSFT');
   if (/\b(jpmorgan|jpm|bank of america|goldman|regional bank|cre|basel)\b/.test(lower)) add('JPM');
   if (/\b(semiconductor|chip|tsmc|asml|broadcom|nasdaq|ai chip|data cent(?:er|re))\b/.test(lower)) add('NDX');
-  if (/\b(oil|crude|brent|wti|opec\+?|hormuz|iran|tanker|eia|lng|gasoil)\b/.test(lower)) {
+  if (/\b(oil|crude|brent|wti|opec\+?|hormuz|iran|tanker|eia|gasoil)\b/.test(lower)) {
     add('BRENT');
     add('WTI');
+  }
+  if (/\b(natural gas|natgas|lng|henry hub|ttf|gas storage)\b/.test(lower)) {
+    add('NATGAS');
+  }
+  if (/\b(credit spread|high yield|hyg|junk bond|leveraged loan|default wave|credit stress|oas)\b/.test(lower)) {
+    add('HYG');
+    add('HY_OAS');
+  }
+  if (/\b(investment grade|lqd|ig spread|corporate bond)\b/.test(lower)) {
+    add('LQD');
+    add('IG_OAS');
+  }
+  if (/\b(yield curve|2s10s|curve inversion|steepening|flattening)\b/.test(lower)) {
+    add('US2S10S');
+  }
+  if (/\b(breakeven|inflation expectations|tips breakeven)\b/.test(lower)) {
+    add('BREAKEVEN10Y');
   }
   if (/\b(gold|bullion|xau|tips|real yield)\b/.test(lower)) {
     add('XAU');
@@ -294,13 +348,19 @@ function detectAnticipation(
   surpriseContext: SurpriseContext
 ): { flag: AnticipationFlag; noteSuffix: string } {
   for (const q of freshQuotes) {
-    if (q.change3dPct === null) continue;
     const sigma1d = ASSET_TYPICAL_1D_SIGMA[q.symbol] ?? 1.2;
 
     if (q.isYield) {
-      if (q.changeBps === null || !Number.isFinite(q.price) || q.price <= 0) continue;
-      // Producer series (Yahoo ^TNX, FRED DFII10/DGS10, PointInTimeReplay) already store yield `change3dPct` in bps.
-      const change3dBps = q.change3dPct * q.price;
+      if (q.changeBps === null || !Number.isFinite(q.price)) continue;
+      // Prefer explicit `change3dBps` (from Yahoo ^TNX, FRED, PointInTimeReplay) with ZERO multiplication.
+      // Fall back to `change3dPct * price` only for legacy callers with positive yield levels.
+      const change3dBps =
+        typeof q.change3dBps === 'number' && Number.isFinite(q.change3dBps)
+          ? q.change3dBps
+          : q.change3dPct !== null && q.price > 0
+            ? q.change3dPct * q.price
+            : null;
+      if (change3dBps === null) continue;
       const abs3dSigma = Math.abs(change3dBps) / (sigma1d * Math.sqrt(3));
       const abs1dSigma = Math.abs(q.changeBps) / sigma1d;
 
@@ -319,7 +379,7 @@ function detectAnticipation(
       continue;
     }
 
-    if (q.changePct === null) continue;
+    if (q.change3dPct === null || q.changePct === null) continue;
     const abs3dSigma = Math.abs(q.change3dPct) / (sigma1d * Math.sqrt(3));
     const abs1dSigma = Math.abs(q.changePct) / sigma1d;
 
@@ -359,6 +419,7 @@ function detectAnticipation(
  * - Uses per-asset volatility-normalized z-scores (`|move| / typical1dSigma >= 1.25σ`)
  * - Scopes to primary direct instruments only (no cross-asset attribution leaks)
  * - Excludes stale multi-day-lagged series (e.g. FRED T-3) from intraday divergence flags
+ * - Distinguishes scheduled preview/consensus articles from actual releases
  * - Surfaces pre-news 3-session drift (`priced_in_runup` / `sell_the_fact_reversal`)
  */
 export function evaluateMarketConfirmation(
@@ -373,8 +434,9 @@ export function evaluateMarketConfirmation(
   );
 
   const text = `${event.headline} ${event.sections?.event ?? ''}`;
+  const calMatch = matchScheduledCatalyst(text);
   const expectedTone = inferHeadlineTone(text);
-  const surpriseContext = inferSurpriseContext(text);
+  const surpriseContext = inferSurpriseContext(text, calMatch.economicSurprise);
 
   // Guard against matching stale multi-day-old headlines against today's intraday price moves
   const eventMs = new Date(event.timestamp).getTime();
@@ -391,6 +453,8 @@ export function evaluateMarketConfirmation(
       expectedTone,
       anticipationFlag: 'none',
       surpriseContext,
+      releasePhase: calMatch.releasePhase,
+      economicSurprise: calMatch.economicSurprise,
       observedBenchmarks: observed,
       maxAbsMovePct: null,
       maxZScore1d: null,
@@ -407,6 +471,8 @@ export function evaluateMarketConfirmation(
       expectedTone,
       anticipationFlag: 'none',
       surpriseContext,
+      releasePhase: calMatch.releasePhase,
+      economicSurprise: calMatch.economicSurprise,
       observedBenchmarks: observed,
       maxAbsMovePct: null,
       maxZScore1d: null,
@@ -423,6 +489,25 @@ export function evaluateMarketConfirmation(
     Math.max(...freshWithDelta.map((q) => q.zScore1d!)).toFixed(2)
   );
 
+  // Preview / consensus articles occur BEFORE the economic print is released:
+  // never treat pre-release tape movement as post-release confirmation or divergence.
+  if (calMatch.releasePhase === 'preview_or_consensus') {
+    const ant = detectAnticipation(freshWithDelta, 'UNCONFIRMED_FLAT', surpriseContext);
+    const quoteSummary = freshWithDelta.slice(0, 3).map(formatQuoteDelta).join(', ');
+    return {
+      status: 'UNCONFIRMED_FLAT',
+      expectedTone,
+      anticipationFlag: ant.flag === 'none' ? 'priced_in_runup' : ant.flag,
+      surpriseContext,
+      releasePhase: calMatch.releasePhase,
+      economicSurprise: calMatch.economicSurprise,
+      observedBenchmarks: observed,
+      maxAbsMovePct,
+      maxZScore1d,
+      note: `Scheduled catalyst preview (${calMatch.matchedCalendar?.name ?? 'macro print'} not yet released; pre-event tape ${quoteSummary}) — live moves reflect pre-release positioning rather than post-release repricing.${ant.noteSuffix}`,
+    };
+  }
+
   const bySym = new Map(freshWithDelta.map((q) => [q.symbol, q]));
   const brent = bySym.get('BRENT')?.changePct ?? bySym.get('WTI')?.changePct;
   const ndx = bySym.get('NDX')?.changePct ?? bySym.get('SPX')?.changePct;
@@ -431,15 +516,32 @@ export function evaluateMarketConfirmation(
   const usdjpy = bySym.get('USDJPY')?.changePct;
   const vix = bySym.get('VIX')?.changePct;
 
+  const isInflationOrRateSurpriseHot =
+    calMatch.economicSurprise !== null &&
+    calMatch.economicSurprise.direction === 'beat_or_hotter' &&
+    ['CPI', 'Core CPI', 'PCE', 'Core PCE', 'Policy Rate'].includes(calMatch.economicSurprise.metric);
+  const isInflationOrRateSurpriseCool =
+    calMatch.economicSurprise !== null &&
+    calMatch.economicSurprise.direction === 'miss_or_cooler' &&
+    ['CPI', 'Core CPI', 'PCE', 'Core PCE', 'Policy Rate'].includes(calMatch.economicSurprise.metric);
+
   const isHawkishHeadline =
+    isInflationOrRateSurpriseHot ||
     ['hawkish', 'rate hike', 'interest rate increase', 'hotter cpi', 'hotter than expected', 'higher for longer']
       .some((p) => hasWordPhrase(text, p));
   const isDovishHeadline =
+    isInflationOrRateSurpriseCool ||
     ['dovish', 'rate cut', 'cooler than expected', 'cooler cpi', 'disinflation', 'easing']
       .some((p) => hasWordPhrase(text, p));
   const isBojHawkish =
     (hasWordPhrase(text, 'boj') || hasWordPhrase(text, 'bank of japan') || hasWordPhrase(text, 'ueda')) &&
     ['hike', 'rate increase', 'tightening', 'normalization', 'intervention'].some((p) => hasWordPhrase(text, p));
+
+  const surprisePrefix = calMatch.economicSurprise ? `[${calMatch.economicSurprise.summary}] ` : '';
+  const metaFields = {
+    releasePhase: calMatch.releasePhase,
+    economicSurprise: calMatch.economicSurprise,
+  };
 
   // 1. Supply-tightening energy headline while crude drops >= 0.75σ (~-1.5%+)
   if (expectedTone === 'supply_tight' && typeof brent === 'number' && brent <= -1.4) {
@@ -449,10 +551,11 @@ export function evaluateMarketConfirmation(
       expectedTone,
       anticipationFlag: ant.flag,
       surpriseContext,
+      ...metaFields,
       observedBenchmarks: observed,
       maxAbsMovePct,
       maxZScore1d,
-      note: `Divergence: supply-tightening headline while crude fell (${brent.toFixed(2)}% 1D, ${computeAssetSigma('BRENT', brent)}σ) — indicates offsetting demand concern or unconfirmed physical disruption.${ant.noteSuffix}`,
+      note: `${surprisePrefix}Divergence: supply-tightening headline while crude fell (${brent.toFixed(2)}% 1D, ${computeAssetSigma('BRENT', brent)}σ) — indicates offsetting demand concern or unconfirmed physical disruption.${ant.noteSuffix}`,
     };
   }
 
@@ -464,10 +567,11 @@ export function evaluateMarketConfirmation(
       expectedTone,
       anticipationFlag: ant.flag,
       surpriseContext,
+      ...metaFields,
       observedBenchmarks: observed,
       maxAbsMovePct,
       maxZScore1d,
-      note: `Divergence: hawkish/inflation headline while live US10Y fell ${us10yBps.toFixed(1)} bps (${computeAssetSigma('US10Y', us10yBps)}σ) — indicates prior pricing-in or growth-scare bid in Treasuries.${ant.noteSuffix}`,
+      note: `${surprisePrefix}Divergence: hawkish/inflation headline while live US10Y fell ${us10yBps.toFixed(1)} bps (${computeAssetSigma('US10Y', us10yBps)}σ) — indicates prior pricing-in or growth-scare bid in Treasuries.${ant.noteSuffix}`,
     };
   }
 
@@ -479,10 +583,11 @@ export function evaluateMarketConfirmation(
       expectedTone,
       anticipationFlag: ant.flag,
       surpriseContext,
+      ...metaFields,
       observedBenchmarks: observed,
       maxAbsMovePct,
       maxZScore1d,
-      note: `Divergence: dovish/disinflation headline while live US10Y rose +${us10yBps.toFixed(1)} bps (${computeAssetSigma('US10Y', us10yBps)}σ) — indicates fiscal/term-premium pressure or sell-the-fact rate repricing.${ant.noteSuffix}`,
+      note: `${surprisePrefix}Divergence: dovish/disinflation headline while live US10Y rose +${us10yBps.toFixed(1)} bps (${computeAssetSigma('US10Y', us10yBps)}σ) — indicates fiscal/term-premium pressure or sell-the-fact rate repricing.${ant.noteSuffix}`,
     };
   }
 
@@ -494,10 +599,11 @@ export function evaluateMarketConfirmation(
       expectedTone,
       anticipationFlag: ant.flag,
       surpriseContext,
+      ...metaFields,
       observedBenchmarks: observed,
       maxAbsMovePct,
       maxZScore1d,
-      note: `Divergence: hawkish BoJ signal while USD/JPY rose +${usdjpy.toFixed(2)}% (${computeAssetSigma('USDJPY', usdjpy)}σ, yen weakened) — indicates dovish guidance offset or carry persistence.${ant.noteSuffix}`,
+      note: `${surprisePrefix}Divergence: hawkish BoJ signal while USD/JPY rose +${usdjpy.toFixed(2)}% (${computeAssetSigma('USDJPY', usdjpy)}σ, yen weakened) — indicates dovish guidance offset or carry persistence.${ant.noteSuffix}`,
     };
   }
 
@@ -514,10 +620,11 @@ export function evaluateMarketConfirmation(
       expectedTone,
       anticipationFlag: ant.flag,
       surpriseContext,
+      ...metaFields,
       observedBenchmarks: observed,
       maxAbsMovePct,
       maxZScore1d,
-      note: `Divergence: tightening/risk-off headline alongside equity rally (+${ndx.toFixed(2)}% 1D) — indicates positioning relief or headline already discounted.${ant.noteSuffix}`,
+      note: `${surprisePrefix}Divergence: tightening/risk-off headline alongside equity rally (+${ndx.toFixed(2)}% 1D) — indicates positioning relief or headline already discounted.${ant.noteSuffix}`,
     };
   }
 
@@ -532,10 +639,11 @@ export function evaluateMarketConfirmation(
       expectedTone,
       anticipationFlag: ant.flag,
       surpriseContext,
+      ...metaFields,
       observedBenchmarks: observed,
       maxAbsMovePct,
       maxZScore1d,
-      note: `Divergence: supportive/easing headline alongside equity drawdown (${(ndx ?? nvda ?? 0).toFixed(2)}% 1D) — check whether easing reflects crisis stress or sell-the-fact unwind.${ant.noteSuffix}`,
+      note: `${surprisePrefix}Divergence: supportive/easing headline alongside equity drawdown (${(ndx ?? nvda ?? 0).toFixed(2)}% 1D) — check whether easing reflects crisis stress or sell-the-fact unwind.${ant.noteSuffix}`,
     };
   }
 
@@ -548,10 +656,11 @@ export function evaluateMarketConfirmation(
       expectedTone,
       anticipationFlag: ant.flag,
       surpriseContext,
+      ...metaFields,
       observedBenchmarks: observed,
       maxAbsMovePct,
       maxZScore1d,
-      note: `Volatility-confirmed repricing on primary benchmark (${quoteSummary}; peak ${maxZScore1d.toFixed(2)}σ).${ant.noteSuffix}`,
+      note: `${surprisePrefix}Volatility-confirmed repricing on primary benchmark (${quoteSummary}; peak ${maxZScore1d.toFixed(2)}σ).${ant.noteSuffix}`,
     };
   }
 
@@ -561,9 +670,10 @@ export function evaluateMarketConfirmation(
     expectedTone,
     anticipationFlag: ant.flag,
     surpriseContext,
+    ...metaFields,
     observedBenchmarks: observed,
     maxAbsMovePct,
     maxZScore1d,
-    note: `Muted primary pricing (${quoteSummary}; peak ${maxZScore1d.toFixed(2)}σ < 1.25σ threshold) — within routine daily noise.${ant.noteSuffix}`,
+    note: `${surprisePrefix}Muted primary pricing (${quoteSummary}; peak ${maxZScore1d.toFixed(2)}σ < 1.25σ threshold) — within routine daily noise.${ant.noteSuffix}`,
   };
 }
