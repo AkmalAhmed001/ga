@@ -1,30 +1,37 @@
 # Guardian Angel — AWS Single-Instance Deployment & Daily POC Playbook
 
+Single instance only: the scheduler runs inside the app and SQLite is a local file, so never run two copies against the same data directory.
+
 ## 1. Pre-Push Local Verification
-Run before every commit or container rebuild:
+Run before every commit or container rebuild (CI runs the same steps plus a Docker image build):
 ```bash
+npm ci
 npm run lint
-npx tsx --test src/intelligence/engine.test.ts src/intelligence/feeds.test.ts src/intelligence/v2.test.ts
+npm test
+npm run build
 npm run replay
 ```
 
 ## 2. AWS EC2 / Lightsail Setup (Data Strictly Separated from Code)
 Provision a small persistent instance (`t4g.small` or `t3.small`) with an attached EBS volume mounted at `/var/data/guardian-angel`.
 
+**Security group:** allow inbound 80 and 443 from anywhere (HTTPS), and 22 only from your own IP. Do **not** open port 3000: the app listens on `127.0.0.1` only.
+
 ```bash
-# 1. Create persistent host directories outside the Git repo
+# 1. Create persistent host directories outside the Git repo (the container runs as uid 1000)
 sudo mkdir -p /var/data/guardian-angel/backups /var/log/guardian-angel /opt/guardian-angel
 sudo chown -R 1000:1000 /var/data/guardian-angel /var/log/guardian-angel
 
-# 2. Clone repository into /opt/guardian-angel
+# 2. Clone repository into /opt/guardian-angel and create .env
 cd /opt/guardian-angel
 cp .env.example .env
-# Edit .env to set GEMINI_API_KEY, ADMIN_SWEEP_TOKEN, and optional PROMPT_INTERRUPT_WEBHOOK_URL
+# Required: ADMIN_SWEEP_TOKEN (openssl rand -hex 32). In production the server refuses to start without it.
+# Optional: GEMINI_API_KEY, webhooks. For HTTPS also set DOMAIN, ENABLE_HSTS=true (see section 3).
 
-# 3. Build and launch durable container (mounts /var/data/guardian-angel and /var/log/guardian-angel)
+# 3. Build and launch (add --profile tls for automatic HTTPS, section 3)
 docker compose up -d --build
 
-# 4. Verify health and live SQLite WAL persistence
+# 4. Verify health
 curl -s http://127.0.0.1:3000/api/health
 ```
 
@@ -33,16 +40,45 @@ Daily code pushes never touch `/var/data/guardian-angel/bible.db`:
 cd /opt/guardian-angel && git pull && docker compose up -d --build
 ```
 
-## 3. Automated Daily S3 Backups
-Configure AWS CLI credentials (or attach an IAM instance role with `s3:PutObject` to `s3://guardian-angel-backups/`), then add a nightly cron entry (`crontab -e`):
+## 3. HTTPS (required before real users log in)
+User tokens and the admin token are sent in request headers, so never serve the app over plain HTTP on the internet.
+
+**Option A — bundled Caddy (automatic Let's Encrypt certificate):**
+1. Point a DNS `A` record for your domain at the instance's public IP.
+2. In `.env` set `DOMAIN=your.domain.example` and `ENABLE_HSTS=true`. Leave `TRUST_PROXY` empty (defaults to 1 proxy).
+3. `docker compose --profile tls up -d --build`
+
+**Option B — AWS Application Load Balancer / your own proxy:** terminate TLS there and forward to `127.0.0.1:3000` (or set `BIND_ADDR` to a private interface). Keep `TRUST_PROXY=1`, or the number of proxies in front of the app.
+
+**Never expose port 3000 directly.** If clients reach the app without a proxy, set `TRUST_PROXY=0`; otherwise anyone can spoof `X-Forwarded-For` to get around the rate limits and the failed-login lockout.
+
+## 4. Backups and Restore
+`scripts/backup-sqlite-s3.sh` takes an online WAL-safe snapshot, **verifies it with `PRAGMA integrity_check`**, compresses it, and prunes snapshots older than `RETENTION_DAYS` (default 14). Run it nightly from the host (the container has `sqlite3` but no AWS CLI):
+
 ```cron
-0 2 * * * DB_PATH=/var/data/guardian-angel/bible.db BACKUP_S3_BUCKET=s3://guardian-angel-backups /opt/guardian-angel/scripts/backup-sqlite-s3.sh >> /var/log/guardian-angel/backup.log 2>&1
+0 2 * * * cd /opt/guardian-angel && docker compose exec -T guardian-angel ./scripts/backup-sqlite-s3.sh >> /var/log/guardian-angel/backup.log 2>&1
 ```
 
-## 4. CloudWatch Log Shipping
+Copy the verified snapshots off the machine. Attach an IAM instance role with `s3:PutObject` on your backup bucket only, install the AWS CLI on the host, and add:
+```cron
+30 2 * * * aws s3 sync /var/data/guardian-angel/backups s3://YOUR-BUCKET/guardian-angel/ --sse AES256 >> /var/log/guardian-angel/backup.log 2>&1
+```
+(Running `backup-sqlite-s3.sh` directly on the host with `BACKUP_S3_BUCKET=s3://YOUR-BUCKET` also uploads; that needs `sqlite3` and the AWS CLI installed on the host.)
+
+**Restore** (the current database is moved aside, never deleted; a snapshot that fails the integrity check is refused). Needs `sqlite3` on the host:
+```bash
+cd /opt/guardian-angel
+docker compose stop guardian-angel
+./scripts/restore-sqlite.sh /var/data/guardian-angel/backups/bible-YYYY-MM-DD.db.gz   # or download from S3 first
+docker compose start guardian-angel
+curl -s http://127.0.0.1:3000/api/health
+```
+Do one test restore on a scratch instance before you rely on the backups.
+
+## 5. CloudWatch Log Shipping
 Forward Docker stdout (`[SWEEP_SUMMARY]` JSON lines) and `/var/log/guardian-angel/sweeps.jsonl` via the Amazon CloudWatch Agent or Docker `awslogs` driver so every sweep summary is searchable across restarts.
 
-## 5. Daily 10-Minute POC Review (`npm run audit:daily`)
+## 6. Daily 10-Minute POC Review (`npm run audit:daily`)
 Run inside the container (or on host pointing `DB_PATH` & `LOG_PATH` at `/var/data/guardian-angel/bible.db` and `/var/log/guardian-angel/sweeps.jsonl`):
 ```bash
 docker compose exec guardian-angel npm run audit:daily

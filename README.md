@@ -338,7 +338,8 @@ Swiss editorial React 19 + Vite 8 + Tailwind CSS v4 SPA (`Fraunces`, `Plus Jakar
 guardian-angel-v2/
 ├── server.ts                         # Express 4 API + Vite dev / static dist server
 ├── Dockerfile                        # Multi-stage Node 22-slim reproducible container
-├── docker-compose.yml                # Persistent /var/data & /var/log volume mounts
+├── docker-compose.yml                # Persistent volumes, localhost-only bind, optional Caddy HTTPS (`--profile tls`)
+├── Caddyfile                         # Automatic HTTPS reverse proxy config (tls profile)
 ├── .env.example                      # All supported environment variables
 ├── .github/workflows/ci.yml          # GitHub Actions CI (lint, test, build, replay)
 ├── AWS_DEPLOYMENT.md                 # Single-instance AWS deployment notes
@@ -346,7 +347,8 @@ guardian-angel-v2/
 │   ├── check-feeds.ts                # Live HTTPS feed availability verifier
 │   ├── replay.ts                     # 9-fixture deterministic offline replay suite
 │   ├── daily-audit.ts                # 3-check operational & compliance audit script
-│   └── backup-sqlite-s3.sh           # Online SQLite .backup to S3 script
+│   ├── backup-sqlite-s3.sh           # Verified online SQLite backup (+ optional S3 upload)
+│   └── restore-sqlite.sh             # Integrity-checked restore from a snapshot
 └── src/
     ├── App.tsx                       # Root SPA, state hydration & active-persona scoping
     ├── config/
@@ -469,7 +471,7 @@ cp .env.example .env   # Configure ADMIN_SWEEP_TOKEN and optional GEMINI_API_KEY
 docker compose up -d --build
 curl http://127.0.0.1:3000/api/health
 ```
-Back up SQLite safely online (zero downtime under WAL mode) via `scripts/backup-sqlite-s3.sh`. See [AWS_DEPLOYMENT.md](./AWS_DEPLOYMENT.md) for full host setup steps.
+The app binds to `127.0.0.1:3000` by default; serve it over HTTPS with `docker compose --profile tls up -d` (set `DOMAIN` in `.env`) or your own proxy. Back up SQLite safely online (zero downtime under WAL mode) via `scripts/backup-sqlite-s3.sh` (verifies each snapshot) and restore with `scripts/restore-sqlite.sh`. See [AWS_DEPLOYMENT.md](./AWS_DEPLOYMENT.md) for full host setup, HTTPS, backup and restore steps.
 
 ---
 

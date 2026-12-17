@@ -1,0 +1,5 @@
+# Shell scripts and container/config files must keep LF endings or they fail on Linux ("bash\r: No such file").
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.yml text eol=lf
+Caddyfile text eol=lf

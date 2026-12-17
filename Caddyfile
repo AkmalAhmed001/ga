@@ -1,0 +1,5 @@
+# Automatic HTTPS for Guardian Angel (used by `docker compose --profile tls up -d`).
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy guardian-angel:3000
+}
