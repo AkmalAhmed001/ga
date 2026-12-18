@@ -1,5 +1,5 @@
 # Guardian Angel — Reproducible AWS Single-Instance Container (Node 22 + built-in node:sqlite)
-FROM node:22-slim AS builder
+FROM node:25-slim AS builder
 
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -8,7 +8,7 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM node:22-slim AS runtime
+FROM node:25-slim AS runtime
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends sqlite3 ca-certificates \
