@@ -18,6 +18,9 @@ export interface RequestAuthContext {
   userId?: string;
 }
 
+/** Minimum admin secret length. `openssl rand -hex 32` (64 chars) is recommended. */
+export const MIN_ADMIN_TOKEN_LENGTH = 16;
+
 const PLACEHOLDER_TOKENS = new Set([
   '',
   'MY_ADMIN_SWEEP_TOKEN',
@@ -34,7 +37,7 @@ export function isAdminTokenConfigured(
   env: Record<string, string | undefined> = process.env
 ): boolean {
   const configuredToken = (env.ADMIN_SWEEP_TOKEN ?? '').trim();
-  return configuredToken.length >= 8 && !PLACEHOLDER_TOKENS.has(configuredToken);
+  return configuredToken.length >= MIN_ADMIN_TOKEN_LENGTH && !PLACEHOLDER_TOKENS.has(configuredToken);
 }
 
 function extractProvidedUserToken(req: AuthHeaderLookup): string {
@@ -234,7 +237,9 @@ export function assertProductionAuthConfig(
 ): void {
   if (env.NODE_ENV === 'production' && !isAdminTokenConfigured(env)) {
     throw new Error(
-      'FATAL SECURITY CONFIG: ADMIN_SWEEP_TOKEN must be set to a strong non-placeholder secret (>= 8 chars) when NODE_ENV=production.'
+      'FATAL SECURITY CONFIG: ADMIN_SWEEP_TOKEN must be set to a strong non-placeholder secret (>= ' +
+        MIN_ADMIN_TOKEN_LENGTH +
+        ' chars; generate with `openssl rand -hex 32`) when NODE_ENV=production.'
     );
   }
 }

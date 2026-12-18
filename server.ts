@@ -113,9 +113,12 @@ async function startServer() {
     });
   }
 
-  httpServer = app.listen(PORT, '0.0.0.0', () => {
+  // Containers must listen on 0.0.0.0 (compose publishes it on 127.0.0.1 only). Outside production the
+  // dev auth mode is open, so default to loopback unless HOST is set explicitly.
+  const HOST = process.env.HOST?.trim() || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
+  httpServer = app.listen(PORT, HOST, () => {
     console.log(
-      `Guardian Angel server listening on http://localhost:${PORT} (SQLite WAL: ${db.dbPath})`
+      `Guardian Angel server listening on http://${HOST}:${PORT} (SQLite WAL: ${db.dbPath})`
     );
     scheduler.start();
     // Non-blocking startup hydration of live cross-asset market context + 28 allowlisted RSS feeds
