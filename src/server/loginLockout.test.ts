@@ -46,3 +46,37 @@ test('failed logins are locked out per IP, successful logins never count', async
     db.close();
   }
 });
+
+test('bad admin tokens on any gated route are locked out per IP', async () => {
+  const db = new GuardianAngelDatabase(':memory:');
+  db.seedIfEmpty(createInitialSourceRegistry());
+  const scheduler = new IntelligenceScheduler(db, new DeliveryNotifier(db));
+  const adminToken = 'a-strong-admin-token';
+  const app = createGuardianAngelApp({
+    db,
+    notifier: new DeliveryNotifier(db),
+    scheduler,
+    env: { NODE_ENV: 'test', ADMIN_SWEEP_TOKEN: adminToken },
+  });
+  const server: http.Server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const exportDb = (token: string) =>
+    fetch(`http://127.0.0.1:${addr.port}/api/database/export`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+  try {
+    // Successful admin calls never count.
+    for (let i = 0; i < 40; i += 1) assert.equal((await exportDb(adminToken)).status, 200);
+    for (let i = 0; i < 30; i += 1) assert.equal((await exportDb(`wrong-${i}`)).status, 401);
+    assert.equal((await exportDb('wrong-final')).status, 429);
+    assert.equal((await exportDb(adminToken)).status, 429);
+  } finally {
+    scheduler.stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});

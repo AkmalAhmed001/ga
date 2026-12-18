@@ -235,6 +235,33 @@ export function createGuardianAngelApp(options: CreateAppOptions): express.Expre
     );
   }
 
+  // Failed-auth lockout for every token-gated route (not just login/verify): only 401/403 responses
+  // count, so validation errors and normal traffic never lock out a legitimate caller.
+  if (!disableRateLimit) {
+    app.use(
+      [
+        '/api/profiles',
+        '/api/briefings',
+        '/api/audit',
+        '/api/replay',
+        '/api/quality-reviews',
+        '/api/scheduler',
+        '/api/database',
+        '/api/intelligence',
+        '/api/auth/generate-token',
+      ],
+      rateLimit({
+        windowMs: 15 * 60_000,
+        limit: 30,
+        skipSuccessfulRequests: true,
+        requestWasSuccessful: (_req, res) => res.statusCode !== 401 && res.statusCode !== 403,
+        standardHeaders: 'draft-7',
+        legacyHeaders: false,
+        message: { error: 'Too many failed authentication attempts; please try again later.' },
+      })
+    );
+  }
+
   // Single unified auth middlewares
   const adminAuth = requireAdminAuth(env);
   const profileReadAuth = requireProfileReadAuth(db, env);
